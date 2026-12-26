@@ -5,19 +5,23 @@ export function bindActionHold(root:HTMLElement,actions:{
   complete(target:number):boolean;
   begin?(target:number):boolean;
   cancel?(target:number):void;
+  onProgress?(target:number | undefined,fraction:number):void;
   mapMeter?:HTMLElement;
 }) {
   let hold:{target:number; started:number; button?:HTMLButtonElement; pointer?:number; key?:string} | undefined;
   let meter:HTMLElement | undefined;
   const stop=()=>{
+    const wasHolding=!!hold;
     if (hold) actions.cancel?.(hold.target);
     meter?.style.removeProperty('--harvest');
     meter=undefined;
     hold=undefined;
+    if (wasHolding) actions.onProgress?.(undefined,0);
   };
   const start=(target:number,button?:HTMLButtonElement,pointer?:number,key?:string)=>{
     if (hold || button?.disabled || !actions.available(target) || actions.begin?.(target)===false) return;
     hold={target,started:performance.now(),button,pointer,key};
+    actions.onProgress?.(target,0);
   };
   const target=(event:Event)=>(event.target as Element | null)?.closest<HTMLButtonElement>(`button[${actions.attribute}]`);
   const value=(button:HTMLButtonElement)=>Number(button.getAttribute(actions.attribute));
@@ -60,10 +64,15 @@ export function bindActionHold(root:HTMLElement,actions:{
     const duration=typeof actions.duration==='number'?actions.duration:actions.duration(hold.target);
     const fraction=Math.min(1,(now-hold.started)/duration);
     meter?.style.setProperty('--harvest',String(fraction));
-    if (fraction===1 && actions.complete(hold.target)) hold.started=now;
+    actions.onProgress?.(hold.target,fraction);
+    if (fraction===1 && actions.complete(hold.target)) {
+      hold.started=now;
+      actions.onProgress?.(hold.target,0);
+    }
   };
   const protects=(element:HTMLElement,html:string)=>!!hold?.button && element.contains(hold.button) &&
     actions.available(hold.target) && html.includes(`${actions.attribute}="${hold.target}"`);
   const mapTile=()=>hold && !hold.button?hold.target:undefined;
-  return {start,stop,tick,protects,mapTile};
+  const active=()=>hold?.target;
+  return {start,stop,tick,protects,mapTile,active};
 }

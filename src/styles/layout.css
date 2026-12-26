@@ -106,7 +106,7 @@
 .draft-pill {
   position: fixed;
   left: 50%;
-  bottom: calc(108px + var(--safe-bottom));
+  bottom: calc(140px + var(--safe-bottom));
   transform: translateX(-50%);
   z-index: 35;
   display: flex;
@@ -270,7 +270,7 @@
 }
 
 .shell[data-viewport="mobile-portrait"] .map-controls {
-  top: calc(108px + var(--safe-top));
+  top: calc(134px + var(--safe-top));
   right: calc(8px + var(--safe-right));
   bottom: auto;
   flex-direction: column;

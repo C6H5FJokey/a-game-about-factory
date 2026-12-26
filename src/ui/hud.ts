@@ -5,6 +5,7 @@ import { ITEM, MACHINE } from '../catalog-text';
 import { actionIcon, itemIcon } from '../icons';
 import { t, textHtml } from '../i18n';
 import type { AppState } from '../app/store';
+import { renderOnboardingBlock, renderOnboardingWhisper } from './onboarding';
 
 export function renderObjective(data: Int32Array, state: AppState): string {
   const phaseIdx = data[Meta.Phase];
@@ -69,6 +70,8 @@ export function renderObjective(data: Int32Array, state: AppState): string {
   }
 
   const overallPct = totalReq > 0 ? Math.min(100, Math.round((totalDone / totalReq) * 100)) : 0;
+  const onboardingHtml = phaseIdx === 0 ? renderOnboardingBlock(data) : '';
+  const whisperHtml = !state.objectiveExpanded && phaseIdx === 0 ? renderOnboardingWhisper(data) : '';
 
   return `<div class="objective-card" data-expanded="${state.objectiveExpanded}">
     <button type="button" class="objective-head" data-action="toggle-objective" aria-expanded="${state.objectiveExpanded}">
@@ -78,10 +81,11 @@ export function renderObjective(data: Int32Array, state: AppState): string {
       <span class="objective-chev">▾</span>
     </button>
     <div class="objective-mini-bar"><span style="width:${overallPct}%"></span></div>
+    ${whisperHtml}
     ${state.objectiveExpanded ? `<div class="objective-body">
-      <p class="objective-desc">${textHtml(t(phaseSpec.descriptionKey))}</p>
+      ${onboardingHtml || `<p class="objective-desc">${textHtml(t(phaseSpec.descriptionKey))}</p>`}
       ${rowsHtml}${orbitalRow}
-      <p class="objective-hint">${textHtml(t(phaseSpec.hintKey))}</p>
+      ${onboardingHtml ? '' : `<p class="objective-hint">${textHtml(t(phaseSpec.hintKey))}</p>`}
       <div class="action-row">
         ${phaseSpec.deliveries.length ? `<button type="button" class="btn btn--primary btn--sm" data-action="submit-hub" ${canManualSubmit ? '' : 'disabled'}>${textHtml(t('ui.submitHub'))}</button>` : ''}
         <button type="button" class="btn btn--sm" data-action="focus-hub">${actionIcon('home')} 定位枢纽</button>

@@ -290,24 +290,27 @@ export class Renderer {
     }
   }
 
-  private drawBelt(kind: number, x: number, y: number, dir: number, links: number, timeSec: number, preview?: Color) {
+  private drawBelt(kind: number, x: number, y: number, dir: number, links: number, simSec: number, preview?: Color) {
     const tier = design(kind)?.beltTier ?? 0;
     const rail = preview ?? BELT_TIER_COLORS[tier];
-    const rate = design(kind)?.rate ?? 60;
-    const phase = (timeSec * (rate / 60) * 1.15) % 1;
+    const rate = tier === 0 ? 120 : (design(kind)?.rate ?? 60);
+    // Exact velocity sync: 2 chevrons per tile -> phase moves at 2 * (rate / 60) cycles/sec!
+    const phase = (simSec * (rate / 60) * 2.0) % 1;
     const incoming = links & 15, outgoing = links >> 4;
-    const reach = (mask: number, flow: number) => (mask & (1 << flow)) ? 0.51 : 0.42;
+    const reach = (mask: number, flow: number) => (mask & (1 << flow)) ? 0.502 : 0.42;
 
     if (kind === Kind.Crossing) {
       const under = (dir + 1) % 4;
       const [ux, uy] = STEP[under];
       const uBack = reach(incoming, under), uFront = reach(outgoing, under);
-      this.push(x + ux * (uFront - uBack) / 2, y + uy * (uFront - uBack) / 2, uBack + uFront, 0.56, rail, 6, under * Math.PI / 2, phase);
-      this.push(x, y, 0.78, 0.66, COL_SHADOW, 1, dir * Math.PI / 2);
+      const uOff = (uFront - uBack) * 0.5;
+      this.push(x + ux * uOff, y + uy * uOff, uBack + uFront, 0.58, rail, 6, under * Math.PI / 2, phase, uOff);
+      this.push(x, y, 0.78, 0.68, COL_SHADOW, 1, dir * Math.PI / 2);
       const [dx, dy] = STEP[dir];
       const oBack = reach(incoming, dir), oFront = reach(outgoing, dir);
-      this.push(x + dx * (oFront - oBack) / 2, y + dy * (oFront - oBack) / 2, oBack + oFront, 0.58, rail, 6, dir * Math.PI / 2, phase);
-      this.push(x, y, 0.26, 0.22, COL_GOLD, 5, dir * Math.PI / 2);
+      const oOff = (oFront - oBack) * 0.5;
+      this.push(x + dx * oOff, y + dy * oOff, oBack + oFront, 0.62, rail, 6, dir * Math.PI / 2, phase, oOff);
+      this.push(x, y, 0.24, 0.20, COL_GOLD, 5, dir * Math.PI / 2);
       return;
     }
 
@@ -324,22 +327,80 @@ export class Renderer {
       return;
     }
 
-    // Standard belt (with clean side bends when merging!)
-    const [dx, dy] = STEP[dir];
-    const back = incoming && !(incoming & (1 << dir)) ? 0.10 : reach(incoming, dir);
-    const front = reach(outgoing, dir);
-    this.push(x + dx * (front - back) / 2, y + dy * (front - back) / 2, back + front, 0.68, rail, 6, dir * Math.PI / 2, phase);
-    for (let flow = 0; flow < 4; flow++) {
-      if (flow !== dir && (incoming & (1 << flow))) {
-        const [ix, iy] = STEP[flow];
-        this.push(x - ix * 0.25, y - iy * 0.25, 0.52, 0.62, rail, 6, flow * Math.PI / 2, phase);
-        this.push(x, y, 0.64, 0.64, COL_CHASSIS, 2);
-        this.push(x, y, 0.28, 0.24, rail, 5, dir * Math.PI / 2);
+    // Check incoming flows for pure 90-degree curved bends vs straight / T-junctions!
+    const hasStraightIn = Boolean(incoming & (1 << dir));
+    const rightInFlow = (dir + 3) % 4; // entering from left side -> turns CW (+1) into dir
+    const leftInFlow = (dir + 1) % 4;  // entering from right side -> turns CCW (+3) into dir
+    const hasCwBend = Boolean(incoming & (1 << rightInFlow));
+    const hasCcwBend = Boolean(incoming & (1 << leftInFlow));
+    const isPureCurve = !hasStraightIn && (hasCwBend !== hasCcwBend);
+
+    if (!hasStraightIn && hasCwBend && !hasCcwBend) {
+      // Pure 90-degree CW curved belt (1.004 matches straight belt 0.502 seam overlap)
+      this.push(x, y, 1.004, 1.004, rail, 8, rightInFlow * Math.PI / 2, phase, 1.0);
+    } else if (!hasStraightIn && hasCcwBend && !hasCwBend) {
+      // Pure 90-degree CCW curved belt
+      this.push(x, y, 1.004, 1.004, rail, 8, leftInFlow * Math.PI / 2, phase, -1.0);
+    } else {
+      // Straight belt (or T-merge with curved side branches seamlessly feeding in!)
+      const [dx, dy] = STEP[dir];
+      const back = hasStraightIn || (!hasCwBend && !hasCcwBend) ? reach(incoming, dir) : 0.15;
+      const front = reach(outgoing, dir);
+      const off = (front - back) * 0.5;
+      if (hasCwBend) {
+        this.push(x, y, 1.004, 1.004, rail, 8, rightInFlow * Math.PI / 2, phase, 1.0);
+      }
+      if (hasCcwBend) {
+        this.push(x, y, 1.004, 1.004, rail, 8, leftInFlow * Math.PI / 2, phase, -1.0);
+      }
+      if (hasStraightIn || (!hasCwBend && !hasCcwBend)) {
+        this.push(x + dx * off, y + dy * off, back + front, 0.68, rail, 6, dir * Math.PI / 2, phase, off);
       }
     }
-    if (preview) {
-      this.push(x + dx * 0.25, y + dy * 0.25, 0.26, 0.24, preview, 5, dir * Math.PI / 2);
+    if (preview && !isPureCurve && !(outgoing & (1 << dir))) {
+      const [dx, dy] = STEP[dir];
+      this.push(x + dx * 0.28, y + dy * 0.28, 0.22, 0.20, preview, 5, dir * Math.PI / 2);
     }
+  }
+
+  private previewLinks(data: Int32Array, byTile: Map<number, PreviewCell>, part: PreviewCell): number {
+    const [x, y] = xy(part.tile);
+    const first = transportPorts(part.kind, part.dir, 0);
+    const second = transportPorts(part.kind, part.dir, 1);
+    const accepts = first.incoming | second.incoming;
+    const sends = first.outgoing | second.outgoing;
+    let incoming = 0, outgoing = 0;
+
+    for (let flow = 0; flow < 4; flow++) {
+      const [dx, dy] = STEP[flow];
+      if (accepts & (1 << flow)) {
+        const px = x - dx, py = y - dy;
+        const prev = px >= 0 && px < W && py >= 0 && py < H ? py * W + px : -1;
+        if (prev >= 0) {
+          const pp = byTile.get(prev);
+          if (pp) {
+            const outMask = transportPorts(pp.kind, pp.dir, 0).outgoing | transportPorts(pp.kind, pp.dir, 1).outgoing;
+            if (outMask & (1 << flow)) incoming |= 1 << flow;
+          } else if (transportLinks(data, part.tile, part.kind, part.dir) & (1 << flow)) {
+            incoming |= 1 << flow;
+          }
+        }
+      }
+      if (sends & (1 << flow)) {
+        const nx = x + dx, ny = y + dy;
+        const next = nx >= 0 && nx < W && ny >= 0 && ny < H ? ny * W + nx : -1;
+        if (next >= 0) {
+          const np = byTile.get(next);
+          if (np) {
+            const inMask = transportPorts(np.kind, np.dir, 0).incoming | transportPorts(np.kind, np.dir, 1).incoming;
+            if (inMask & (1 << flow)) outgoing |= 1 << flow;
+          } else if ((transportLinks(data, part.tile, part.kind, part.dir) >> 4) & (1 << flow)) {
+            outgoing |= 1 << flow;
+          }
+        }
+      }
+    }
+    return incoming | (outgoing << 4);
   }
 
   private drawMachine(
@@ -590,6 +651,7 @@ export class Renderer {
     if (!this.mapUploaded) this.uploadTerrainTexture(data);
 
     const timeSec = scene.now * 0.001;
+    const simSec = scene.tick / HZ;
     const beamX = data[Meta.BeamX100] >= 0 ? data[Meta.BeamX100] / 100 : -100;
     const beamInt = data[Meta.BeamIntensity100] / 100;
 
@@ -648,7 +710,7 @@ export class Renderer {
         const kind = cell(data, anchor, Field.Kind);
         if (isTransport(kind)) {
           const dir = cell(data, tile, Field.Direction);
-          this.drawBelt(kind, x + 0.5, y + 0.5, dir, transportLinks(data, tile, kind, dir), timeSec);
+          this.drawBelt(kind, x + 0.5, y + 0.5, dir, transportLinks(data, tile, kind, dir), simSec);
         } else if (!this.drawn[anchor]) {
           this.drawn[anchor] = 1;
           const [ax, ay] = xy(anchor);
@@ -770,7 +832,11 @@ export class Renderer {
       this.drawSelectionFrame(y0 * W + x0, COL_CORAL, bw, bh);
     }
 
-    for (const part of preview) {
+    const previewByTile = new Map<number, PreviewCell>();
+    for (const p of preview) if (p.tile >= 0 && isTransport(p.kind)) previewByTile.set(p.tile, p);
+
+    for (let idx = 0; idx < preview.length; idx++) {
+      const part = preview[idx];
       if (part.tile < 0) continue;
       const [x, y] = xy(part.tile);
       const col = part.conflict ? COL_CORAL : COL_GOLD;
@@ -780,19 +846,26 @@ export class Renderer {
         const span = r * 2 + w;
         this.push(x + w / 2, y + h / 2, span, span, rgba(56, 189, 248, 0.16), 1);
       }
-      this.push(x + w / 2, y + h / 2, w - 0.04, h - 0.04, [col[0], col[1], col[2], 0.22], 1);
       if (isTransport(part.kind)) {
-        this.drawBelt(part.kind, x + 0.5, y + 0.5, part.dir, 0, timeSec, col);
-      } else if (part.kind > 0) {
-        this.drawMachine(part.kind, x, y, part.dir, 0, 0, 0, timeSec, beamX, beamInt, 0.72);
-        const ports = [...previewPorts(part.tile, part.kind, part.dir)];
-        for (const port of ports) {
-          const [px, py] = xy(port.tile);
-          this.drawPort(px, py, port.side, port.role === 'output',
-            ports.some(p => p.tile === port.tile && p.side === port.side && p.role !== port.role));
+        this.push(x + 0.5, y + 0.5, 0.96, 0.96, [col[0], col[1], col[2], part.conflict ? 0.22 : 0.08], 1);
+        const pLinks = this.previewLinks(data, previewByTile, part);
+        this.drawBelt(part.kind, x + 0.5, y + 0.5, part.dir, pLinks, simSec, col);
+        if (part.conflict || idx === 0 || idx === preview.length - 1) {
+          this.drawSelectionFrame(part.tile, col, 1, 1);
         }
+      } else {
+        this.push(x + w / 2, y + h / 2, w - 0.04, h - 0.04, [col[0], col[1], col[2], 0.18], 1);
+        if (part.kind > 0) {
+          this.drawMachine(part.kind, x, y, part.dir, 0, 0, 0, timeSec, beamX, beamInt, 0.72);
+          const ports = [...previewPorts(part.tile, part.kind, part.dir)];
+          for (const port of ports) {
+            const [px, py] = xy(port.tile);
+            this.drawPort(px, py, port.side, port.role === 'output',
+              ports.some(p => p.tile === port.tile && p.side === port.side && p.role !== port.role));
+          }
+        }
+        this.drawSelectionFrame(part.tile, col, w, h);
       }
-      this.drawSelectionFrame(part.tile, col, w, h);
     }
 
     // Submit instanced draw call

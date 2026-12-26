@@ -193,6 +193,10 @@
   border-top: 1px solid var(--glass-border);
   display: grid;
   gap: 8px;
+  max-height: calc(100dvh - 196px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 184, 226, 0.25) transparent;
 }
 .objective-desc { font-size: 12px; color: var(--ink-dim); line-height: 1.5; }
 .objective-hint { font-size: 11.5px; color: var(--cyan); background: var(--cyan-soft); padding: 6px 8px; border-radius: var(--radius-sm); line-height: 1.45; }
@@ -207,6 +211,104 @@
 .delivery-bar { height: 4px; background: rgba(148, 184, 226, 0.16); border-radius: 3px; overflow: hidden; margin-top: 3px; }
 .delivery-bar > span { display: block; height: 100%; background: var(--amber); border-radius: 3px; }
 .delivery-bar[data-done="true"] > span { background: var(--emerald); }
+
+/* ─── Opening Onboarding Checklist ─── */
+.onboard-box {
+  display: grid;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
+  background: rgba(7, 13, 25, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+.onboard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--cyan-bright);
+  letter-spacing: 0.02em;
+}
+.onboard-list { display: grid; gap: 4px; }
+.onboard-step {
+  display: grid;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  transition: background 0.14s;
+}
+.onboard-step[data-active="true"] {
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  padding: 7px 8px;
+}
+.onboard-step[data-done="true"] { opacity: 0.68; }
+.onboard-step-head { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+.onboard-num {
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(148, 184, 226, 0.16);
+  color: var(--ink-dim);
+  flex: none;
+}
+.onboard-step[data-active="true"] .onboard-num { background: var(--amber); color: #140e04; }
+.onboard-step[data-done="true"] .onboard-num { background: var(--emerald-soft); color: var(--emerald); }
+.onboard-step-title { font-weight: 600; color: var(--ink-dim); }
+.onboard-step[data-active="true"] .onboard-step-title { color: var(--ink); font-weight: 700; }
+.onboard-step[data-done="true"] .onboard-step-title { text-decoration: line-through; color: var(--ink-muted); }
+.onboard-step-detail { font-size: 11.5px; color: var(--ink-dim); line-height: 1.48; }
+.onboard-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.onboard-whisper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 10px 6px;
+  border-top: 1px solid var(--glass-border);
+  background: rgba(56, 189, 248, 0.08);
+  text-align: left;
+}
+.onboard-whisper:hover { background: rgba(56, 189, 248, 0.16); }
+.onboard-whisper-tag {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--cyan-soft);
+  color: var(--cyan-bright);
+}
+.onboard-whisper-text {
+  font-size: 11.5px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.power-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 650;
+}
+.power-chip--free { background: var(--emerald-soft); color: #a7f3d0; border: 1px solid rgba(52, 211, 153, 0.35); }
+.power-chip--gen { background: var(--amber-soft); color: var(--gold); border: 1px solid rgba(245, 158, 11, 0.4); }
+.power-chip--grid { background: var(--cyan-soft); color: var(--cyan-bright); border: 1px solid rgba(56, 189, 248, 0.4); }
+.power-chip--need { background: rgba(245, 158, 11, 0.14); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.35); }
 
 /* ─── Context Sheet Internals ─── */
 .sheet-head {
@@ -543,10 +645,108 @@
 .city-badge { font-size: 11px; padding: 2px 8px; border-radius: var(--radius-pill); background: rgba(148, 184, 226, 0.14); color: var(--ink-dim); }
 .city-badge[data-lit="true"] { background: var(--amber-soft); color: var(--gold); }
 
-/* ─── Handcraft Hold Button ─── */
+/* ─── Handcraft Hold Button, Live Stock Strip & Progress ─── */
 .hold-btn { position: relative; overflow: hidden; touch-action: none; }
-.harvest-meter { position: absolute; inset: auto 0 0; height: 3px; background: rgba(255, 255, 255, 0.12); }
-.harvest-fill { display: block; width: 100%; height: 100%; background: var(--gold); transform: scaleX(var(--harvest, 0)); transform-origin: left; }
+.harvest-meter {
+  position: absolute;
+  inset: auto 0 0;
+  height: 5px;
+  background: rgba(6, 10, 20, 0.55);
+}
+.harvest-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, var(--cyan), #ffffff);
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.85);
+  transform: scaleX(var(--harvest, 0));
+  transform-origin: left;
+}
+
+.hc-stock-panel {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  background: rgba(7, 13, 25, 0.72);
+  border: 1px solid var(--glass-border);
+}
+.hc-stock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--cyan-bright);
+}
+.hc-stock-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.hc-stock-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(16, 26, 44, 0.88);
+  border: 1px solid var(--glass-border-strong);
+  font-size: 11.5px;
+  color: var(--ink-dim);
+}
+.hc-stock-chip .item-icon { width: 16px; height: 16px; }
+.hc-stock-chip strong { color: var(--gold); font-size: 11.5px; }
+.hc-stock-empty { font-size: 11.5px; color: var(--ink-muted); }
+
+.hc-cards { display: grid; gap: 8px; }
+.hc-card { transition: border-color 0.14s, background 0.14s, box-shadow 0.14s; }
+.hc-card[data-missing="true"] { border-color: rgba(251, 113, 133, 0.28); }
+.hc-card[data-crafting="true"] {
+  border-color: var(--cyan);
+  background: rgba(18, 34, 58, 0.92);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.18);
+}
+.hc-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.hc-held-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.30);
+  color: var(--cyan-bright);
+}
+.hc-progress {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.hc-progress-track {
+  height: 6px;
+  border-radius: 4px;
+  background: rgba(148, 184, 226, 0.16);
+  overflow: hidden;
+}
+.hc-progress-fill {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--cyan), var(--amber));
+  border-radius: 4px;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.55);
+}
+.hc-progress-text {
+  font-size: 11px;
+  color: var(--ink-dim);
+  white-space: nowrap;
+}
+.hc-card[data-crafting="true"] .hc-progress-text {
+  color: var(--gold);
+  font-weight: 700;
+}
 
 /* ─── Map Floating Labels, Markers, Tooltips ─── */
 .map-label {
@@ -565,6 +765,16 @@
 }
 .map-label[data-bright="yes"] { color: var(--gold); border-color: rgba(245, 158, 11, 0.55); box-shadow: 0 0 14px rgba(245, 158, 11, 0.22); }
 .map-label[data-kind="hub"] { color: var(--cyan-bright); border-color: rgba(56, 189, 248, 0.45); }
+.map-label[data-kind="ore"] {
+  font-size: 10.5px;
+  padding: 1px 7px;
+  background: rgba(7, 13, 25, 0.72);
+  color: var(--ink);
+}
+.map-label[data-kind="ore"][data-ore="1"] { border-color: rgba(218, 128, 96, 0.65); color: #f4bba2; }
+.map-label[data-kind="ore"][data-ore="2"] { border-color: rgba(74, 212, 152, 0.65); color: #a7f3d0; }
+.map-label[data-kind="ore"][data-ore="3"] { border-color: rgba(118, 186, 255, 0.65); color: #bae6fd; }
+.map-label[data-kind="ore"][data-ore="4"] { border-color: rgba(164, 178, 198, 0.60); color: #cbd5e1; }
 
 .ground-marker {
   position: absolute;

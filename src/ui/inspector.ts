@@ -172,9 +172,16 @@ export function renderInspector(data: Int32Array, state: AppState): { tag: strin
 
   // Standard Machine / Power / Depot / Freight Yard Inspector
   const stateAttr = status === 1 ? 'ok' : status === 3 ? 'fault' : 'warn';
+  const gridBadge = group > 0
+    ? t('ui.gridLabel', { id: group })
+    : kind === Kind.BasicMiner
+      ? '0 MW 独立动力'
+      : isPowerNode(kind) || kind === Kind.Depot || kind === Kind.FreightYard
+        ? `${spec.width}×${spec.height}`
+        : t('ui.noPower');
   let body = `<div class="status-banner" data-state="${stateAttr}">
     <span>${textHtml(statusText(status))}</span>
-    <span class="mono">${group > 0 ? t('ui.gridLabel', { id: group }) : isPowerNode(kind) || kind === Kind.BasicMiner || kind === Kind.Depot || kind === Kind.FreightYard ? `${spec.width}×${spec.height}` : t('ui.noPower')}</span>
+    <span class="mono">${gridBadge}</span>
   </div>`;
 
   // Graphical Production Flow Card for Processing & Mining Machines!
@@ -362,7 +369,14 @@ export function renderInspector(data: Int32Array, state: AppState): { tag: strin
       `;
     }
   } else if (group === 0 && (spec.power > 0 || spec.generation > 0 || spec.batteryPower > 0)) {
-    body += `<p class="objective-hint">${textHtml(t('ui.unpoweredGrid'))} — 在附近放置「配电杆」即可自动通电。</p>`;
+    const needGen = data[Meta.TotalGeneration] === 0 && kind !== Kind.Generator;
+    body += `
+      <p class="objective-hint">${textHtml(t('ui.unpoweredGrid'))} — 在附近放置「配电杆」覆盖本机${needGen ? '，并建造「火电机组」填入煤发电' : '即可自动通电'}。</p>
+      <div class="action-row">
+        <button type="button" class="btn btn--cyan btn--sm" data-tool="${Kind.Pole}">选用配电杆</button>
+        ${needGen ? `<button type="button" class="btn btn--sm" data-tool="${Kind.Generator}">选用火电机组</button>` : ''}
+      </div>
+    `;
   }
 
   // Priority toggle for powered consumers

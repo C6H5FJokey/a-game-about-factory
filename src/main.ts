@@ -5,7 +5,7 @@ import './styles/components.css';
 import { content, MaterialRecord, TransportPreviewRecord as PreviewRecord } from './generated-content';
 import {
   CityField, Field, H, HEADER, HZ, Kind, Meta, Op, SPEED_MODULE, STRIDE, Terrain, W,
-  at, bridgeheadRole, cell, cityValue, held, isMiner, isTransport, plainBelt, progression, regionUnlocked, xy,
+  at, bridgeheadRole, cell, cityValue, held, isMiner, isPowerNode, isTransport, mw, plainBelt, progression, regionUnlocked, xy,
   type Command, type PreviewCell, type Tool,
 } from './model';
 import { SnapshotLayout, attachView, viewHasTile } from './world-view';
@@ -29,9 +29,10 @@ import { createStore, detectViewport, isTouchLayout, type BuildCategory, type Sh
 import { renderDraftBar, renderMobileNav, renderObjective, renderTelemetry, renderUtilityBar } from './ui/hud';
 import { machinesInCategory, renderDesktopBuildDock, renderMobileBuildSheet } from './ui/build-dock';
 import { renderInspector } from './ui/inspector';
-import { renderHandcraftSheet, renderInventorySheet } from './ui/inventory';
+import { renderHandcraftSheet, renderHandcraftStockChips, renderInventorySheet } from './ui/inventory';
 import { renderOrbitSheet } from './ui/orbit-panel';
 import { renderGuideSheet } from './ui/guide';
+import { inspectOnboarding } from './ui/onboarding';
 
 function byId<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id) as T;
@@ -95,6 +96,9 @@ let confirmTransport = 0;
 let dragOrigin: { anchors: number[]; started: boolean; facing: boolean; direction: number } | undefined;
 let handToken = 0;
 let handStarted = 0;
+let handCraftedKey = -1;
+let handCraftedCount = 0;
+let handProgress = 0;
 let infoKey = '';
 const keysDown = new Set<string>();
 
@@ -170,6 +174,71 @@ const harvest = bindActionHold(app, {
   mapMeter: mapHarvest.querySelector<HTMLElement>('.harvest-fill')!,
 });
 
+function syncHandcraftLive() {
+  if (state.sheet !== 'handcraft') return;
+  const activeKey = handcraft.active();
+  const lim = progression(data);
+  sheetTag.textContent = `应急手工 · 背包 ${lim.used}/${lim.slots}`;
+
+  const slotsEl = sheetBody.querySelector<HTMLElement>('[data-hc-bag-slots]');
+  if (slotsEl) slotsEl.textContent = `${lim.used}/${lim.slots} 格`;
+
+  const stripEl = sheetBody.querySelector<HTMLElement>('[data-hc-stock-strip]');
+  if (stripEl) {
+    const chipsHtml = renderHandcraftStockChips(data);
+    if (stripEl.dataset.prevHtml !== chipsHtml) {
+      stripEl.dataset.prevHtml = chipsHtml;
+      stripEl.innerHTML = chipsHtml;
+    }
+  }
+
+  for (const r of content.recipes) {
+    if (!r.handcraft) continue;
+    const card = sheetBody.querySelector<HTMLElement>(`[data-hc-card="${r.key}"]`);
+    if (!card) continue;
+    const missing = r.handcraft.inputs.some(inp => held(data, inp.item) < inp.amount);
+    const isCrafting = activeKey === r.key;
+    card.dataset.missing = String(missing);
+    card.dataset.crafting = String(isCrafting);
+
+    for (const inp of r.handcraft.inputs) {
+      const ingEl = card.querySelector<HTMLElement>(`[data-hc-ing="${r.key}-${inp.item}"]`);
+      if (ingEl) {
+        const cur = held(data, inp.item);
+        ingEl.style.color = cur >= inp.amount ? 'var(--ink)' : 'var(--coral)';
+        const valEl = ingEl.querySelector<HTMLElement>('.hc-ing-val');
+        if (valEl) valEl.textContent = `${cur}/${inp.amount}`;
+      }
+    }
+
+    const heldEl = card.querySelector<HTMLElement>(`[data-hc-held="${r.output.item}"]`);
+    if (heldEl) heldEl.textContent = `持有 ${held(data, r.output.item)}`;
+
+    if (!isCrafting) {
+      const btn = card.querySelector<HTMLButtonElement>(`button[data-handcraft="${r.key}"]`);
+      if (btn) {
+        btn.disabled = missing;
+        btn.classList.toggle('btn--primary', !missing);
+      }
+    }
+
+    const fillEl = card.querySelector<HTMLElement>(`[data-hc-fill="${r.key}"]`);
+    const statusEl = card.querySelector<HTMLElement>(`[data-hc-status="${r.key}"]`);
+    const pct = isCrafting ? Math.round(handProgress * 100) : 0;
+    if (fillEl) fillEl.style.width = `${pct}%`;
+    if (statusEl) {
+      const doneBadge = handCraftedKey === r.key && handCraftedCount > 0 ? ` · 本次 +${handCraftedCount}` : '';
+      if (isCrafting) {
+        statusEl.textContent = `制作中 ${pct}%${doneBadge}`;
+      } else if (missing) {
+        statusEl.textContent = doneBadge ? `原料已用完${doneBadge}` : '原料不足';
+      } else {
+        statusEl.textContent = doneBadge ? `按住继续制作${doneBadge}` : '按住持续制作';
+      }
+    }
+  }
+}
+
 const handcraft = bindActionHold(app, {
   attribute: 'data-handcraft',
   duration: key => {
@@ -180,14 +249,32 @@ const handcraft = bindActionHold(app, {
     const r = content.recipes.find(row => row.key === key);
     return Boolean(holdAvailable() && state.sheet === 'handcraft' && r?.handcraft && r.handcraft.inputs.every(i => held(data, i.item) >= i.amount));
   },
-  begin: key => submit({ op: Op.StartHandcraft, a: key, b: ++handToken }, () => { handStarted = data[Meta.Tick]; }, () => { handcraft.stop(); }),
-  cancel: () => { worker.postMessage({ type: 'cancel-handcraft', token: handToken }); },
+  begin: key => submit({ op: Op.StartHandcraft, a: key, b: ++handToken }, () => {
+    handStarted = data[Meta.Tick];
+    if (handCraftedKey !== key) {
+      handCraftedKey = key;
+      handCraftedCount = 0;
+    }
+    syncHandcraftLive();
+  }, () => { handcraft.stop(); }),
+  cancel: () => {
+    worker.postMessage({ type: 'cancel-handcraft', token: handToken });
+    handProgress = 0;
+    syncHandcraftLive();
+  },
+  onProgress: (target, fraction) => {
+    handProgress = target !== undefined ? fraction : 0;
+    syncHandcraftLive();
+  },
   complete: key => {
     const r = content.recipes.find(row => row.key === key);
     if (!r?.handcraft || data[Meta.Tick] - handStarted < r.handcraft.ticks) return false;
     return submit({ op: Op.FinishHandcraft, a: handToken }, count => {
       handStarted = data[Meta.Tick];
-      say(t('ui.handcraftResult', { item: ITEM[r.output.item], count }));
+      handCraftedKey = key;
+      handCraftedCount += count;
+      say(`${ITEM[r.output.item]} +${count}（本次共 +${handCraftedCount}，现有 ${held(data, r.output.item)}）`);
+      syncHandcraftLive();
     }, () => { handcraft.stop(); });
   },
 });
@@ -214,6 +301,10 @@ const groundMarkers = bindGroundMarkers(byId('ground-markers'), tiles => {
 
 // ─── Sheet Management (Strictly Mutually Exclusive!) ───
 function openSheet(mode: SheetMode, snap: 'half' | 'full' = 'half') {
+  if (state.sheet === 'handcraft' && mode !== 'handcraft') {
+    handCraftedKey = -1;
+    handCraftedCount = 0;
+  }
   state.sheet = mode;
   if (mode !== 'inspector') state.pickingRecipe = false;
   state.sheetSnap = snap;
@@ -222,6 +313,10 @@ function openSheet(mode: SheetMode, snap: 'half' | 'full' = 'half') {
 }
 
 function closeSheet() {
+  if (state.sheet === 'handcraft') {
+    handCraftedKey = -1;
+    handCraftedCount = 0;
+  }
   state.sheet = 'none';
   state.pickingRecipe = false;
   syncSheetDom();
@@ -412,11 +507,25 @@ function computeDraft(): { cmd?: Command; canConfirm: boolean } {
   }
 
   if (plainBelt(tool)) {
-    const pathAnchors = state.anchors.length ? state.anchors : (anchor >= 0 ? [anchor] : []);
+    let pathAnchors = state.anchors.length ? state.anchors : (anchor >= 0 ? [anchor] : []);
+    if (isDesktop && !dragOrigin && state.anchors.length === 1 && state.hovered >= 0 && state.hovered !== state.anchors[0]) {
+      const hoverSuffix = findBeltPath(data, state.anchors, state.hovered, state.beltFacing ? state.direction : undefined);
+      if (hoverSuffix && hoverSuffix.length) {
+        pathAnchors = [...state.anchors, ...hoverSuffix];
+      }
+    }
     const proj = projectBeltPath(data, pathAnchors, tool, state.direction, state.beltFacing);
     d.cells = proj.cells;
     d.conflict = proj.conflict;
-    d.label = state.pathMessage || (proj.conflict ? '路线受阻或地形不符' : !state.anchors.length ? '拖动铺设或点选起终点' : `共 ${d.cells.length} 格`);
+    d.label = state.pathMessage || (
+      proj.conflict
+        ? '路线受阻或地形不符'
+        : !state.anchors.length
+          ? '按住拖动铺设（自动转弯），或点选起终点'
+          : state.anchors.length === 1 && pathAnchors.length > 1
+            ? `预览 ${d.cells.length} 格（自动转弯）· 点终点确认路段`
+            : `共 ${d.cells.length} 格 · 再点终点 / Enter 放置`
+    );
     if (!proj.conflict && d.cells.length) {
       const res = buildTransportCommand(d.cells);
       d.materials = res.materials;
@@ -620,7 +729,8 @@ function handleMapTap(tile: number, pointerType: string) {
 function handleHover(tile: number) {
   if (tile === state.hovered) return;
   state.hovered = tile;
-  if (state.tool !== undefined && !plainBelt(state.tool) && state.tool !== 'capture' && !state.anchors.length) {
+  if (state.tool === undefined || state.tool === 'capture') return;
+  if (!state.anchors.length || (plainBelt(state.tool) && state.anchors.length === 1 && !dragOrigin)) {
     updateDraft();
   }
 }
@@ -784,6 +894,19 @@ function handleAction(action: string) {
     openSheet('inspector');
     return;
   }
+  const focusOre = /^focus-ore-(\d+)$/.exec(action);
+  if (focusOre) {
+    const oreCode = Number(focusOre[1]);
+    const hubTile = data[Meta.HubTile] || at(content.world.hub[0], content.world.hub[1]);
+    const [hx, hy] = xy(hubTile);
+    const best = content.world.orePatches
+      .filter(p => p.ore === oreCode && regionUnlocked(data, at(p.x, p.y)))
+      .sort((a, b) => Math.hypot(a.x - hx, a.y - hy) - Math.hypot(b.x - hx, b.y - hy))[0];
+    if (best) {
+      cam?.easeTo(best.x + best.w / 2, best.y + best.h / 2, isTouchLayout(state.viewport) ? 24 : 30);
+    }
+    return;
+  }
   const openDrop = /^open-drop-(\d+)$/.exec(action);
   if (openDrop) {
     const item = Number(openDrop[1]);
@@ -910,6 +1033,7 @@ document.addEventListener('click', e => {
   }
   if (el.dataset.tool) {
     const kind = Number(el.dataset.tool);
+    syncTooltip(undefined);
     if (state.tool === kind) clearTool();
     else selectTool(kind);
     refresh(true);
@@ -937,7 +1061,20 @@ function syncTooltip(anchor?: HTMLButtonElement) {
       const avail = constructionAvailable(data, m.item);
       return `<span class="draft-cost${avail < m.count ? ' missing' : ''}">${itemIcon(m.item)}${avail}/${m.count}</span>`;
     }).join('');
+    let powerTag = '';
+    if (kind === Kind.BasicMiner) {
+      powerTag = '<span class="power-chip power-chip--free">⚡ 独立动力 0 MW · 免电自动采矿</span>';
+    } else if (spec.generation > 0) {
+      powerTag = `<span class="power-chip power-chip--gen">⚡ ${kind === Kind.Generator ? '烧煤基荷' : '日照峰值'} +${mw(spec.generation)}</span>`;
+    } else if (isPowerNode(kind)) {
+      powerTag = `<span class="power-chip power-chip--grid">⚡ 供电半径 ${spec.powerRadius} 格 · 连线跨距 ${spec.wireSpan} 格</span>`;
+    } else if (spec.batteryPower > 0) {
+      powerTag = `<span class="power-chip power-chip--grid">⚡ 储能 240 MJ · 充放 ${mw(spec.batteryPower)}</span>`;
+    } else if (spec.power > 0) {
+      powerTag = `<span class="power-chip power-chip--need">⚡ 需通电 ${mw(spec.power)}（配电杆覆盖）</span>`;
+    }
     html = `<strong>${textHtml(MACHINE[kind].name)} <span class="mono" style="color:var(--cyan);font-size:11px">${spec.width}×${spec.height}</span></strong>
+      ${powerTag}
       <p>${textHtml(MACHINE[kind].detail)}</p>
       <div class="quick-costs">${costs}</div>`;
   } else if (infoKey.startsWith('item-')) {
@@ -1092,6 +1229,7 @@ function refresh(force = false) {
     fill(sheetTools, tools);
     sheetTabs.hidden = true;
     fill(sheetBody, html);
+    if (state.sheet === 'handcraft') syncHandcraftLive();
   }
   updateDraft();
 }
@@ -1164,6 +1302,9 @@ worker.onmessage = event => {
       loading.hidden = true;
       app.setAttribute('aria-busy', 'false');
       syncViewport();
+      if (data[Meta.Phase] === 0 && !isTouchLayout(state.viewport) && !inspectOnboarding(data).coreDone) {
+        state.objectiveExpanded = true;
+      }
       if (recenter) {
         const hubTile = data[Meta.HubTile] || at(content.world.hub[0], content.world.hub[1]);
         const [hx, hy] = xy(hubTile);
@@ -1180,6 +1321,7 @@ worker.onmessage = event => {
         say(t('ui.victoryBanner'), 'celebrate');
         openSheet('orbit', 'full');
       }
+      if (state.sheet === 'handcraft') syncHandcraftLive();
       refresh(msg.immediate || data[Meta.Phase] !== prevPhase);
     }
     return;
@@ -1237,6 +1379,18 @@ const landmarkLabels = [
     el: makeLabel('轨道枢纽', 'hub'),
   },
 ];
+
+const oreLabels = content.world.orePatches.map(patch => {
+  const span = makeLabel(ITEM[patch.ore], 'ore');
+  span.dataset.ore = String(patch.ore);
+  return {
+    patch,
+    x: patch.x + patch.w / 2,
+    y: patch.y - 0.15,
+    sampleTile: at(patch.x + Math.floor(patch.w / 2), patch.y + Math.floor(patch.h / 2)),
+    el: span,
+  };
+});
 
 // ─── Viewport Subscription & Animation Loop ───
 const viewPad = 6;
@@ -1313,6 +1467,18 @@ function frame(now: number) {
           lm.el.textContent = t(content.world.cities[lm.cityIdx].nameKey);
           lm.el.dataset.bright = (data[Meta.OrbitLitMask] & (1 << lm.cityIdx)) || data[Meta.VictoryTicks] >= 0 ? 'yes' : 'no';
         }
+      }
+    }
+
+    for (const ol of oreLabels) {
+      const unlockedHere = regionUnlocked(data, ol.sampleTile);
+      const hasBuilding = occupiedKind(data, ol.sampleTile) > 0;
+      const [sx, sy] = cam.toScreen(ol.x, ol.y);
+      const visible = unlockedHere && !hasBuilding && cam.zoom >= 13 && sx > 20 && sy > 64 && sx < cam.width - 20 && sy < cam.height - 96;
+      ol.el.hidden = !visible;
+      if (visible) {
+        ol.el.textContent = ITEM[ol.patch.ore];
+        ol.el.style.transform = `translate(${Math.round(sx)}px,${Math.round(sy)}px) translate(-50%,-100%)`;
       }
     }
   }
