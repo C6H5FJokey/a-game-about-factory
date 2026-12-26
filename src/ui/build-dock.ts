@@ -66,6 +66,11 @@ export function renderDesktopBuildDock(data: Int32Array, state: AppState): strin
     <div class="dock-tray">
       ${trayHtml}
       <span class="dock-divider"></span>
+      <button type="button" class="dock-item" data-action="tool-wire" aria-pressed="${state.tool === 'wire'}" title="手动拉线直连 / 断开电线 (F)">
+        <span class="dock-key">F</span>
+        ${actionIcon('wire')}
+        <span>${textHtml(t('ui.wire'))}</span>
+      </button>
       <button type="button" class="dock-item" data-action="tool-pipette" aria-pressed="${state.tool === 'pipette'}" title="吸管复制 (Q)">
         <span class="dock-key">Q</span>
         ${actionIcon('pipette')}
@@ -108,6 +113,9 @@ export function renderMobileBuildSheet(data: Int32Array, state: AppState): strin
   }
 
   const kinds = machinesInCategory(data, state.buildCategory);
+  const wireBanner = state.buildCategory === 'power'
+    ? `<button type="button" class="btn btn--cyan btn--full" data-action="tool-wire" aria-pressed="${state.tool === 'wire'}">${actionIcon('wire')} 手动连线 / 断开电线（免费 · 曼哈顿距离）</button>`
+    : '';
   const grid = `<div class="mobile-build-grid">${kinds.map(kind => {
     const d = design(kind);
     const ok = canAffordMachine(data, kind);
@@ -122,5 +130,5 @@ export function renderMobileBuildSheet(data: Int32Array, state: AppState): strin
     </button>`;
   }).join('')}</div>`;
 
-  return catStrip + grid;
+  return catStrip + wireBanner + grid;
 }

@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+
 use crate::catalog::*;
-use crate::footprints::{covered, size};
+use crate::footprints::size;
 use crate::world::{DevicePower, World};
 
 #[derive(Clone, Copy, Default)]
@@ -29,7 +31,41 @@ fn center2(anchor: usize, kind: u8, dir: u8) -> (i32, i32) {
     (x * 2 + w as i32, y * 2 + h as i32)
 }
 
-/// Returns true if the line segment between two tile centers crosses any Chasm tile.
+/// Exact shortest tile-to-tile Manhattan distance between two building footprints.
+pub fn footprint_manhattan(
+    a: usize,
+    kind_a: u8,
+    dir_a: u8,
+    b: usize,
+    kind_b: u8,
+    dir_b: u8,
+) -> usize {
+    let (ax0, ay0) = (a % W, a / W);
+    let (aw, ah) = size(kind_a, dir_a);
+    let (ax1, ay1) = (ax0 + aw - 1, ay0 + ah - 1);
+
+    let (bx0, by0) = (b % W, b / W);
+    let (bw, bh) = size(kind_b, dir_b);
+    let (bx1, by1) = (bx0 + bw - 1, by0 + bh - 1);
+
+    let dx = if ax1 < bx0 {
+        bx0 - ax1
+    } else if bx1 < ax0 {
+        ax0 - bx1
+    } else {
+        0
+    };
+    let dy = if ay1 < by0 {
+        by0 - ay1
+    } else if by1 < ay0 {
+        ay0 - by1
+    } else {
+        0
+    };
+    dx + dy
+}
+
+/// Returns true if the line segment between two building centers crosses any Chasm tile.
 fn crosses_chasm(a: (i32, i32), b: (i32, i32)) -> bool {
     let dx = (b.0 - a.0).abs();
     let dy = (b.1 - a.1).abs();
@@ -47,6 +83,71 @@ fn crosses_chasm(a: (i32, i32), b: (i32, i32)) -> bool {
 }
 
 impl World {
+    fn wire_valid(&self, a: usize, b: usize) -> Result<(), i32> {
+        if a >= N || b >= N || a == b {
+            return Err(-1);
+        }
+        let ca = self.cells[a];
+        let cb = self.cells[b];
+        if ca.kind == EMPTY || cb.kind == EMPTY {
+            return Err(-1);
+        }
+        let pa = WIRE_PORTS[ca.kind as usize];
+        let pb = WIRE_PORTS[cb.kind as usize];
+        if pa == 0 || pb == 0 {
+            return Err(-33);
+        }
+        let max_span = usize::from(WIRE_SPAN[ca.kind as usize].max(WIRE_SPAN[cb.kind as usize]));
+        if footprint_manhattan(a, ca.kind, ca.dir, b, cb.kind, cb.dir) > max_span {
+            return Err(-35);
+        }
+        if crosses_chasm(center2(a, ca.kind, ca.dir), center2(b, cb.kind, cb.dir)) {
+            return Err(-36);
+        }
+        Ok(())
+    }
+
+    pub fn wire_degree(&self, anchor: usize) -> usize {
+        self.wires
+            .iter()
+            .filter(|&&(u, v)| u == anchor || v == anchor)
+            .count()
+    }
+
+    /// Connects or disconnects a manual power wire between two buildings.
+    /// Returns 1 when connected, 2 when disconnected, or negative error code.
+    pub fn toggle_wire(&mut self, clicked_a: usize, clicked_b: usize) -> i32 {
+        if clicked_a >= N || clicked_b >= N {
+            return -1;
+        }
+        let (Some(a), Some(b)) = (
+            self.footprints.owner(clicked_a),
+            self.footprints.owner(clicked_b),
+        ) else {
+            return -1;
+        };
+        if a == b {
+            return -1;
+        }
+        let edge = if a < b { (a, b) } else { (b, a) };
+        if let Some(pos) = self.wires.iter().position(|&e| e == edge) {
+            self.wires.remove(pos);
+            self.update_grids();
+            return 2;
+        }
+        if let Err(err) = self.wire_valid(edge.0, edge.1) {
+            return err;
+        }
+        let cap_a = usize::from(WIRE_PORTS[self.cells[edge.0].kind as usize]);
+        let cap_b = usize::from(WIRE_PORTS[self.cells[edge.1].kind as usize]);
+        if self.wire_degree(edge.0) >= cap_a || self.wire_degree(edge.1) >= cap_b {
+            return -34;
+        }
+        self.wires.push(edge);
+        self.update_grids();
+        1
+    }
+
     pub fn update_grids(&mut self) {
         self.view_revision = self.view_revision.wrapping_add(1);
         self.grids.clear();
@@ -58,22 +159,11 @@ impl World {
         self.routes[1].sender = None;
         self.routes[1].receiver = None;
 
-        let mut nodes: Vec<(usize, u8, (i32, i32), i32, i32)> = Vec::new();
         for (i, cell) in self.cells.iter_mut().enumerate() {
             cell.group = 0;
             cell.power = DevicePower::default();
             if cell.kind != 0 && !is_belt(cell.kind) {
                 self.machines.push(i);
-                if is_power_node(cell.kind) {
-                    let c2 = center2(i, cell.kind, cell.dir);
-                    nodes.push((
-                        i,
-                        cell.kind,
-                        c2,
-                        i32::from(POWER_RADIUS[cell.kind as usize]),
-                        i32::from(WIRE_SPAN[cell.kind as usize]),
-                    ));
-                }
                 if cell.kind == FREIGHT_YARD {
                     if let Some((city, is_sender)) = bridgehead_role(i) {
                         if is_sender {
@@ -86,76 +176,70 @@ impl World {
             }
         }
 
-        // Build adjacency list between power nodes (poles & substations)
-        let n = nodes.len();
-        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-        for i in 0..n {
-            let (_, _, ca, _, span_a) = nodes[i];
-            for j in (i + 1)..n {
-                let (_, _, cb, _, span_b) = nodes[j];
-                let max_span2 = span_a.max(span_b) * 2;
-                let dx = ca.0 - cb.0;
-                let dy = ca.1 - cb.1;
-                if dx * dx + dy * dy <= max_span2 * max_span2 && !crosses_chasm(ca, cb) {
-                    adj[i].push(j);
-                    adj[j].push(i);
-                }
+        // Prune wires whose endpoints were removed, rotated out of span, or exceed port caps
+        let mut kept: Vec<(usize, usize)> = Vec::with_capacity(self.wires.len());
+        let mut deg: HashMap<usize, usize> = HashMap::new();
+        for &(raw_a, raw_b) in &self.wires {
+            let (a, b) = if raw_a < raw_b {
+                (raw_a, raw_b)
+            } else {
+                (raw_b, raw_a)
+            };
+            if kept.contains(&(a, b)) {
+                continue;
             }
+            if self.wire_valid(a, b).is_err() {
+                continue;
+            }
+            let cap_a = usize::from(WIRE_PORTS[self.cells[a].kind as usize]);
+            let cap_b = usize::from(WIRE_PORTS[self.cells[b].kind as usize]);
+            if deg.get(&a).copied().unwrap_or(0) >= cap_a
+                || deg.get(&b).copied().unwrap_or(0) >= cap_b
+            {
+                continue;
+            }
+            *deg.entry(a).or_insert(0) += 1;
+            *deg.entry(b).or_insert(0) += 1;
+            kept.push((a, b));
+        }
+        self.wires = kept;
+
+        // Build adjacency list from explicit manual wires
+        let mut adj: HashMap<usize, Vec<usize>> = HashMap::new();
+        for &(a, b) in &self.wires {
+            adj.entry(a).or_default().push(b);
+            adj.entry(b).or_default().push(a);
         }
 
-        // Connected components -> grids[1..]
-        let mut node_grid = vec![0u32; n];
+        // Connected components over wired endpoints -> grids[1..]
+        let mut nodes: Vec<usize> = adj.keys().copied().collect();
+        nodes.sort_unstable();
         let mut queue = Vec::new();
-        for start in 0..n {
-            if node_grid[start] != 0 {
+        for start in nodes {
+            if self.cells[start].group != 0 {
                 continue;
             }
             let gid = self.grids.len() as u32;
             self.grids.push(Grid::default());
-            node_grid[start] = gid;
-            self.cells[nodes[start].0].group = gid;
+            self.cells[start].group = gid;
             queue.push(start);
             while let Some(u) = queue.pop() {
-                for &v in &adj[u] {
-                    if u < v {
-                        self.wire_links.push(WireLink {
-                            from: nodes[u].0,
-                            to: nodes[v].0,
-                            grid: gid,
-                        });
-                    }
-                    if node_grid[v] == 0 {
-                        node_grid[v] = gid;
-                        self.cells[nodes[v].0].group = gid;
-                        queue.push(v);
-                    }
-                }
-            }
-        }
-
-        // Assign each non-pole machine to the first covering power node's grid
-        for &anchor in &self.machines {
-            let cell = self.cells[anchor];
-            if is_power_node(cell.kind) {
-                continue;
-            }
-            let Some(tiles) = covered(anchor, cell.kind, cell.dir) else {
-                continue;
-            };
-            let tiles: Vec<usize> = tiles.collect();
-            let mut assigned = 0u32;
-            'outer: for (idx, &(_, _, (cx2, cy2), radius, _)) in nodes.iter().enumerate() {
-                let r2 = radius * 2;
-                for &tile in &tiles {
-                    let tx2 = (tile % W) as i32 * 2 + 1;
-                    let ty2 = (tile / W) as i32 * 2 + 1;
-                    if (tx2 - cx2).abs() <= r2 && (ty2 - cy2).abs() <= r2 {
-                        assigned = node_grid[idx];
-                        break 'outer;
+                if let Some(neighbors) = adj.get(&u) {
+                    for &v in neighbors {
+                        if u < v {
+                            self.wire_links.push(WireLink {
+                                from: u,
+                                to: v,
+                                grid: gid,
+                            });
+                        }
+                        if self.cells[v].group == 0 {
+                            self.cells[v].group = gid;
+                            queue.push(v);
+                        }
                     }
                 }
             }
-            self.cells[anchor].group = assigned;
         }
     }
 
@@ -169,7 +253,6 @@ impl World {
         if dist >= half {
             return 0;
         }
-        // Smooth cosine-like bell curve using integer quadratic approximation (1 - (d/h)^2)^2 * intensity
         let ratio = (half - dist) as u64;
         let half_u = half as u64;
         let smooth = (ratio * ratio * 100) / (half_u * half_u);

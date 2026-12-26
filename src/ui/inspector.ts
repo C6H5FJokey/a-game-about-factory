@@ -1,9 +1,9 @@
 import { content } from '../generated-content';
 import {
   DIRECTION, Field, HZ, Kind, Meta, SPEED_MODULE,
-  bridgeheadRole, cell, energyMj, held, isMiner, isPowerNode, isTransport, mw, selectedRecipe, xy,
+  bridgeheadRole, cell, energyMj, held, isMiner, isPowerNode, isTransport, mw, selectedRecipe, wirePortsOf, wireSpanOf, xy,
 } from '../model';
-import { cargoAt, design, deviceAt, faultTiles, gridStats, type SlotData } from '../sim-data';
+import { cargoAt, design, deviceAt, faultTiles, gridStats, wireNeighbors, type SlotData } from '../sim-data';
 import { ITEM, MACHINE, statusText } from '../catalog-text';
 import { actionIcon, itemIcon, machineIcon } from '../icons';
 import { t, textHtml } from '../i18n';
@@ -353,6 +353,33 @@ export function renderInspector(data: Int32Array, state: AppState): { tag: strin
     `;
   }
 
+  // Manual Power Wiring Card (for every electrical machine, pole, and substation!)
+  const maxPorts = wirePortsOf(kind);
+  if (maxPorts > 0) {
+    const neighbors = wireNeighbors(data, tile);
+    const full = neighbors.length >= maxPorts;
+    const span = wireSpanOf(kind);
+    const linksHtml = neighbors.map(nb => {
+      const nk = cell(data, nb, Field.Kind);
+      return `<div class="wire-row">
+        <span>${textHtml(MACHINE[nk]?.name ?? '设施')} <span class="mono" style="color:var(--ink-muted)">(${coords(nb)})</span></span>
+        <button type="button" class="btn btn--danger btn--sm" data-action="toggle-wire-${tile}-${nb}">断开</button>
+      </div>`;
+    }).join('');
+    body += `
+      <div class="wire-card">
+        <div class="wire-card-head">
+          <strong>${actionIcon('wire')} 电力接线</strong>
+          <span class="mono">${neighbors.length}/${maxPorts} 口 · 曼哈顿 ${span} 格</span>
+        </div>
+        ${linksHtml || '<p class="objective-desc" style="font-size:11.5px">尚未直连电线，点击下方按钮即可手动拉线（免费）。</p>'}
+        <button type="button" class="btn btn--cyan btn--sm btn--full" data-action="wire-from-${tile}" ${full ? 'disabled' : ''}>
+          ${actionIcon('wire')} ${full ? '接线口已满（可先断开上方连线或建配电杆分线）' : '以此为起点拉线连接 (F)'}
+        </button>
+      </div>
+    `;
+  }
+
   // Power Grid Details for Power Nodes & Generators & Batteries
   if (group > 0 && (isPowerNode(kind) || kind === Kind.Generator || kind === Kind.Battery || kind === Kind.Solar)) {
     const g = gridStats(data, group);
@@ -368,12 +395,12 @@ export function renderInspector(data: Int32Array, state: AppState): { tag: strin
         ${faults.length ? faults.map(ft => `<button type="button" class="btn btn--danger btn--sm btn--full" data-action="focus-tile-${ft}">缺电定位：${textHtml(MACHINE[cell(data, ft, Field.Kind)].name)} (${coords(ft)})</button>`).join('') : ''}
       `;
     }
-  } else if (group === 0 && (spec.power > 0 || spec.generation > 0 || spec.batteryPower > 0)) {
+  } else if (group === 0 && maxPorts > 0) {
     const needGen = data[Meta.TotalGeneration] === 0 && kind !== Kind.Generator;
     body += `
-      <p class="objective-hint">${textHtml(t('ui.unpoweredGrid'))} — 在附近放置「配电杆」覆盖本机${needGen ? '，并建造「火电机组」填入煤发电' : '即可自动通电'}。</p>
+      <p class="objective-hint">${textHtml(t('ui.unpoweredGrid'))} — 按 F 或点上方「以此为起点拉线连接」，在曼哈顿距离内直连至${needGen ? '「火电机组」或「配电杆」' : '「配电杆」'}即可通电。</p>
       <div class="action-row">
-        <button type="button" class="btn btn--cyan btn--sm" data-tool="${Kind.Pole}">选用配电杆</button>
+        <button type="button" class="btn btn--cyan btn--sm" data-tool="${Kind.Pole}">选用配电杆 (4口)</button>
         ${needGen ? `<button type="button" class="btn btn--sm" data-tool="${Kind.Generator}">选用火电机组</button>` : ''}
       </div>
     `;

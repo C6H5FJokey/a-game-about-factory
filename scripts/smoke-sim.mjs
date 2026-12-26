@@ -55,11 +55,13 @@ assert.equal(start[1], 0, 'starts in phase 0');
 assert.equal(start[28 + 5], 44, 'starter iron plates');
 await dumpReview('opening');
 
-// 2. Build an opening automated Iron -> Smelter -> Hub belt line + Power Pole + Generator!
+// 2. Build an opening automated Iron -> Smelter -> Hub belt line + Manual Power Wiring (Generator -> Pole -> Smelter)!
 assert.equal(cmd(commands.Place, tile(52, 40), 9, 0), 1, 'place Basic Miner on iron patch');
 assert.equal(cmd(commands.Place, tile(56, 40), 12, 0), 1, 'place Smelter');
 assert.equal(cmd(commands.Place, tile(56, 44), 18, 0), 1, 'place Coal Generator');
 assert.equal(cmd(commands.Place, tile(56, 42), 16, 0), 1, 'place Power Pole');
+assert.equal(cmd(commands.ToggleWire, tile(56, 44), tile(56, 42)), 1, 'wire Generator to Pole');
+assert.equal(cmd(commands.ToggleWire, tile(56, 42), tile(56, 40)), 1, 'wire Pole to Smelter');
 
 // Find Smelter & Generator identity from viewport snapshot
 const snap = viewHeader();
@@ -96,13 +98,13 @@ const afterBelt = viewHeader();
 assert.ok(afterBelt[44] >= 4, `Hub should receive automated Iron Plates (got ${afterBelt[44]})`);
 await dumpReview('starter-line');
 
-// 3. Verify V20 save/restore round-trip & legacy V14 rejection
+// 3. Verify V21 save/restore round-trip & legacy V14/V20 rejection
 const saved = saveBytes();
 const savedWords = new Int32Array(saved.buffer);
 sim.reset();
 const ptr = sim.reserve_input(savedWords.length);
 new Int32Array(sim.memory.buffer, ptr, savedWords.length).set(savedWords);
-assert.equal(sim.restore(savedWords.length), 1, 'V20 save restores cleanly');
+assert.equal(sim.restore(savedWords.length), 1, 'V21 save restores cleanly');
 assert.equal(viewHeader()[44], afterBelt[44], 'Hub delivery count preserved across restore');
 
 const fakeV14 = new Int32Array([14, 1, 2, 3]);
@@ -110,4 +112,4 @@ const ptr2 = sim.reserve_input(fakeV14.length);
 new Int32Array(sim.memory.buffer, ptr2, fakeV14.length).set(fakeV14);
 assert.equal(sim.restore(fakeV14.length), -25, 'V14 save cleanly rejected');
 
-console.log('Daybreak 2.0 Wasm smoke simulation passed (opening, mining, poles, belts, hub auto-delivery, V20 save round-trip).');
+console.log('Daybreak 2.0 Wasm smoke simulation passed (opening, mining, manual Manhattan wiring, belts, hub auto-delivery, V21 save round-trip).');

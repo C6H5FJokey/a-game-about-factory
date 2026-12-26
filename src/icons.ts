@@ -52,6 +52,7 @@ const actionArt = {
   bag: '<path d="M6 8h12l1 12H5L6 8Zm3 0V6a3 3 0 0 1 6 0v2"/>',
   orbit: '<circle cx="12" cy="12" r="4"/><ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(-24 12 12)"/>',
   power: '<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/>',
+  wire: '<circle cx="5" cy="12" r="2.6"/><circle cx="19" cy="12" r="2.6"/><path d="M7.5 13c2.5 4.2 6.5 4.2 9 0"/>',
   hammer: '<path d="m14.5 5.5 4 4-9 9-4-4 9-9Zm2-2 2 2-1.5 1.5-2-2L16.5 3.5Z"/><path d="M4 20l4-1-3-3-1 4Z"/>',
   pipette: '<path d="m18 3 3 3-3 3-3-3 3-3Zm-3 3L6 15l-2 5 5-2 9-9"/>',
   rotate: '<path d="M20 10a8 8 0 1 0-2.8 8.1M20 4v6h-6"/>',

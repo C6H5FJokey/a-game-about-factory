@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const SIM_HZ = 30;
-const SAVE_VERSION = 20;
+const SAVE_VERSION = 21;
 const registryPath = resolve(root, 'data/registry.json');
 const protocolPath = resolve(root, 'data/protocol.json');
 const identifier = /^[a-z][a-z0-9-]{0,47}$/;
@@ -174,7 +174,7 @@ export function loadContent(configPath = process.env.DAYBREAK_CONTENT_CONFIG || 
       check(parameters(message, key) === parameters(fallback[key], key), `${locale}.${key}`, 'interpolation parameters mismatch');
     }
   }
-  for (let code = 1; code <= 32; code++) {
+  for (let code = 1; code <= 36; code++) {
     const key = `errors.${code}`;
     check(Object.hasOwn(fallback, key) && parameters(fallback[key], key) === '', `${defaultLanguage}.${key}`, 'missing error translation');
   }
@@ -247,7 +247,7 @@ export function loadContent(configPath = process.env.DAYBREAK_CONTENT_CONFIG || 
     allowedFields(row, [
       'id', 'icon', 'category', 'unlockPhase', 'materials', 'size', 'ports',
       'power', 'generation', 'batteryPower', 'batteryCapacity',
-      'powerRadius', 'wireSpan', 'speedMultiplierPct', 'moduleSlots', 'minerRatePerMin',
+      'wirePorts', 'wireSpan', 'speedMultiplierPct', 'moduleSlots', 'minerRatePerMin',
       'beltTier', 'beltRate', 'laneCapacity',
       'inputSlots', 'outputSlots', 'storageSlots', 'crateSlots',
       'nameKey', 'descriptionKey',
@@ -295,7 +295,7 @@ export function loadContent(configPath = process.env.DAYBREAK_CONTENT_CONFIG || 
       generation: integer(row.generation ?? 0, 0, 65535, `${at}.generation`),
       batteryPower: integer(row.batteryPower ?? 0, 0, 65535, `${at}.batteryPower`),
       batteryCapacity: integer(row.batteryCapacity ?? 0, 0, 10_000_000, `${at}.batteryCapacity`),
-      powerRadius: integer(row.powerRadius ?? 0, 0, 32, `${at}.powerRadius`),
+      wirePorts: integer(row.wirePorts ?? 0, 0, 32, `${at}.wirePorts`),
       wireSpan: integer(row.wireSpan ?? 0, 0, 48, `${at}.wireSpan`),
       speedMultiplierPct: integer(row.speedMultiplierPct ?? 100, 10, 1000, `${at}.speedMultiplierPct`),
       moduleSlots: integer(row.moduleSlots ?? 0, 0, 4, `${at}.moduleSlots`),
@@ -700,7 +700,7 @@ pub const MACHINE_POWER: [u16; MAX_KIND as usize + 1] = ${mList('power')};
 pub const MACHINE_GENERATION: [u16; MAX_KIND as usize + 1] = ${mList('generation')};
 pub const MACHINE_BATTERY_POWER: [u16; MAX_KIND as usize + 1] = ${mList('batteryPower')};
 pub const MACHINE_BATTERY_CAPACITY: [u32; MAX_KIND as usize + 1] = ${mList('batteryCapacity')};
-pub const POWER_RADIUS: [u8; MAX_KIND as usize + 1] = ${mList('powerRadius')};
+pub const WIRE_PORTS: [u8; MAX_KIND as usize + 1] = ${mList('wirePorts')};
 pub const WIRE_SPAN: [u8; MAX_KIND as usize + 1] = ${mList('wireSpan')};
 pub const SPEED_MULTIPLIER_PCT: [u16; MAX_KIND as usize + 1] = ${mList('speedMultiplierPct')};
 pub const MODULE_SLOTS: [u8; MAX_KIND as usize + 1] = ${mList('moduleSlots')};

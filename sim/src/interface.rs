@@ -49,7 +49,7 @@ pub extern "C" fn directory() -> usize {
                 generation: MACHINE_GENERATION[kind as usize].into(),
                 battery_power: MACHINE_BATTERY_POWER[kind as usize].into(),
                 battery_capacity: MACHINE_BATTERY_CAPACITY[kind as usize] as i32,
-                power_radius: POWER_RADIUS[kind as usize].into(),
+                wire_ports: WIRE_PORTS[kind as usize].into(),
                 wire_span: WIRE_SPAN[kind as usize].into(),
                 miner_rate: MINER_RATE[kind as usize].into(),
                 module_slots: MODULE_SLOTS[kind as usize].into(),

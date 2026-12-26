@@ -5,16 +5,16 @@ import './styles/components.css';
 import { content, MaterialRecord, TransportPreviewRecord as PreviewRecord } from './generated-content';
 import {
   CityField, Field, H, HEADER, HZ, Kind, Meta, Op, SPEED_MODULE, STRIDE, Terrain, W,
-  at, bridgeheadRole, cell, cityValue, held, isMiner, isPowerNode, isTransport, mw, plainBelt, progression, regionUnlocked, xy,
+  at, bridgeheadRole, cell, cityValue, held, isMiner, isPowerNode, isTransport, mw, plainBelt, progression, regionUnlocked, wirePortsOf, wireSpanOf, xy,
   type Command, type PreviewCell, type Tool,
 } from './model';
 import { SnapshotLayout, attachView, viewHasTile } from './world-view';
 import {
   cargoAt, constructionAvailable, design, deviceAt, faultTiles, layoutRevision,
-  readBlueprints, readDirectory, type Blueprint, type Material,
+  readBlueprints, readDirectory, wireDegree, type Blueprint, type Material,
 } from './sim-data';
 import { ConstructionSupply } from './construction-supply';
-import { footprint, machineAnchor, occupiedKind, rotatePart } from './machine-layout';
+import { evaluateWire, footprint, machineAnchor, occupiedKind, rotatePart } from './machine-layout';
 import { beltTerminal, dragTiles, findBeltPath, projectBeltPath } from './belt-route';
 import { bindActionHold } from './action-hold';
 import { bindGroundMarkers, groundPiles, type GroundPile } from './ground-items';
@@ -445,6 +445,39 @@ function computeDraft(): { cmd?: Command; canConfirm: boolean } {
     return { canConfirm: false };
   }
 
+  if (tool === 'wire') {
+    const origin = state.anchors[0] ?? -1;
+    if (origin < 0) {
+      const ha = state.hovered >= 0 ? machineAnchor(data, state.hovered) : -1;
+      const hk = ha >= 0 ? cell(data, ha, Field.Kind) : 0;
+      const hp = wirePortsOf(hk);
+      if (ha >= 0 && hp > 0) {
+        d.label = `点选起点：${MACHINE[hk].name}（${wireDegree(data, ha)}/${hp} 口 · 曼哈顿 ${wireSpanOf(hk)} 格）`;
+      } else {
+        d.label = '免费直连 · 点选任意发电/用电设备或配电杆作为起点（曼哈顿距离）';
+      }
+      return { canConfirm: false };
+    }
+    const ok = cell(data, origin, Field.Kind);
+    const op = wirePortsOf(ok);
+    const ha = state.hovered >= 0 ? machineAnchor(data, state.hovered) : -1;
+    if (ha >= 0 && ha !== origin && wirePortsOf(cell(data, ha, Field.Kind)) > 0) {
+      const check = evaluateWire(data, origin, ha);
+      const hk = cell(data, ha, Field.Kind);
+      if (check.status === 'connect') {
+        d.label = `${MACHINE[ok].name} → ${MACHINE[hk].name} · 点击直连（曼哈顿 ${check.dist}/${check.maxSpan} 格）`;
+      } else if (check.status === 'disconnect') {
+        d.label = `${MACHINE[ok].name} ✕ ${MACHINE[hk].name} · 点击断开此电线`;
+      } else {
+        d.conflict = true;
+        d.label = `${MACHINE[hk].name}：${check.reason ?? '无法连线'}`;
+      }
+    } else {
+      d.label = `起点：${MACHINE[ok].name} (${wireDegree(data, origin)}/${op} 口 · 曼哈顿 ${wireSpanOf(ok)} 格) · 点绿框建筑连线，点橙框断开`;
+    }
+    return { canConfirm: false };
+  }
+
   if (tool === 'remove') {
     d.label = anchor < 0 ? '点按建筑拆除' : '';
     if (anchor >= 0) {
@@ -650,6 +683,55 @@ function handleMapTap(tile: number, pointerType: string) {
     return;
   }
 
+  // Wire tool: manual direct connection / disconnection within Manhattan range
+  if (state.tool === 'wire') {
+    if (pending) return;
+    const target = machineAnchor(data, tile);
+    const kind = target >= 0 ? cell(data, target, Field.Kind) : 0;
+    if (target < 0 || wirePortsOf(kind) === 0) {
+      if (state.anchors.length) {
+        state.anchors = [];
+        updateDraft();
+      } else {
+        say('请点选需要接电的机器、发电机或配电杆', 'error');
+      }
+      return;
+    }
+    if (!state.anchors.length) {
+      state.anchors = [target];
+      updateDraft();
+      return;
+    }
+    const origin = state.anchors[0];
+    if (origin === target) {
+      state.anchors = [];
+      updateDraft();
+      return;
+    }
+    const originPorts = wirePortsOf(cell(data, origin, Field.Kind));
+    const targetPorts = wirePortsOf(kind);
+    const originDegBefore = wireDegree(data, origin);
+    const targetDegBefore = wireDegree(data, target);
+    submit({ op: Op.ToggleWire, a: origin, b: target }, status => {
+      if (status === 2) {
+        state.anchors = [];
+        say('已断开电线');
+      } else {
+        say('已连接电线');
+        // Smooth chaining & fanning: advance to multi-port target, or keep multi-port origin if it still has free ports!
+        if (targetPorts > targetDegBefore + 1) {
+          state.anchors = [target];
+        } else if (originPorts > originDegBefore + 1) {
+          state.anchors = [origin];
+        } else {
+          state.anchors = [];
+        }
+      }
+      updateDraft();
+    });
+    return;
+  }
+
   // Active construction/dismantle tool
   if (state.tool !== undefined) {
     if (pending) return;
@@ -730,7 +812,7 @@ function handleHover(tile: number) {
   if (tile === state.hovered) return;
   state.hovered = tile;
   if (state.tool === undefined || state.tool === 'capture') return;
-  if (!state.anchors.length || (plainBelt(state.tool) && state.anchors.length === 1 && !dragOrigin)) {
+  if (state.tool === 'wire' || !state.anchors.length || (plainBelt(state.tool) && state.anchors.length === 1 && !dragOrigin)) {
     updateDraft();
   }
 }
@@ -928,6 +1010,23 @@ function handleAction(action: string) {
     if (pile) pickGround(pile);
     return;
   }
+  const wireFrom = /^wire-from-(\d+)$/.exec(action);
+  if (wireFrom) {
+    const origin = Number(wireFrom[1]);
+    selectTool('wire');
+    state.anchors = [origin];
+    if (isTouchLayout(state.viewport)) closeSheet();
+    updateDraft();
+    refresh(true);
+    return;
+  }
+  const toggleWire = /^toggle-wire-(\d+)-(\d+)$/.exec(action);
+  if (toggleWire) {
+    submit({ op: Op.ToggleWire, a: Number(toggleWire[1]), b: Number(toggleWire[2]) }, status => {
+      say(status === 2 ? '已断开电线' : '已连接电线');
+    });
+    return;
+  }
   const bpAct = /^(preview|rename|delete)-blueprint-(\d+)$/.exec(action);
   if (bpAct) {
     const [, verb, rawId] = bpAct;
@@ -976,6 +1075,8 @@ function handleAction(action: string) {
       return;
     }
     case 'launch': submit({ op: Op.Launch }, () => say('轨道镜阵发射启动！', 'celebrate')); return;
+    case 'tool-wire': state.tool === 'wire' ? clearTool() : selectTool('wire'); refresh(true); return;
+    case 'wire-reset': state.anchors = []; updateDraft(); return;
     case 'tool-remove': state.tool === 'remove' ? clearTool() : selectTool('remove'); refresh(true); return;
     case 'tool-pipette': state.tool === 'pipette' ? clearTool() : selectTool('pipette'); refresh(true); return;
     case 'tool-capture': state.tool === 'capture' ? clearTool() : selectTool('capture'); refresh(true); return;
@@ -1065,13 +1166,13 @@ function syncTooltip(anchor?: HTMLButtonElement) {
     if (kind === Kind.BasicMiner) {
       powerTag = '<span class="power-chip power-chip--free">⚡ 独立动力 0 MW · 免电自动采矿</span>';
     } else if (spec.generation > 0) {
-      powerTag = `<span class="power-chip power-chip--gen">⚡ ${kind === Kind.Generator ? '烧煤基荷' : '日照峰值'} +${mw(spec.generation)}</span>`;
+      powerTag = `<span class="power-chip power-chip--gen">⚡ ${kind === Kind.Generator ? '烧煤基荷' : '日照峰值'} +${mw(spec.generation)} · ${spec.wirePorts}口 / 曼哈顿 ${spec.wireSpan} 格</span>`;
     } else if (isPowerNode(kind)) {
-      powerTag = `<span class="power-chip power-chip--grid">⚡ 供电半径 ${spec.powerRadius} 格 · 连线跨距 ${spec.wireSpan} 格</span>`;
+      powerTag = `<span class="power-chip power-chip--grid">⚡ 分线 ${spec.wirePorts} 口 · 曼哈顿直连 ${spec.wireSpan} 格</span>`;
     } else if (spec.batteryPower > 0) {
-      powerTag = `<span class="power-chip power-chip--grid">⚡ 储能 240 MJ · 充放 ${mw(spec.batteryPower)}</span>`;
+      powerTag = `<span class="power-chip power-chip--grid">⚡ 储能 240 MJ · ${spec.wirePorts}口 / 曼哈顿 ${spec.wireSpan} 格</span>`;
     } else if (spec.power > 0) {
-      powerTag = `<span class="power-chip power-chip--need">⚡ 需通电 ${mw(spec.power)}（配电杆覆盖）</span>`;
+      powerTag = `<span class="power-chip power-chip--need">⚡ 需拉线通电 ${mw(spec.power)}（${spec.wirePorts}口 · 曼哈顿 ${spec.wireSpan} 格）</span>`;
     }
     html = `<strong>${textHtml(MACHINE[kind].name)} <span class="mono" style="color:var(--cyan);font-size:11px">${spec.width}×${spec.height}</span></strong>
       ${powerTag}
@@ -1133,6 +1234,7 @@ window.addEventListener('keydown', e => {
     handleAction('tool-pipette');
     return;
   }
+  if (k === 'f') { handleAction('tool-wire'); return; }
   if (k === 'x') { handleAction('tool-remove'); return; }
   if (k === 'e') { handleAction('toggle-inventory'); return; }
   if (k === 'c') { handleAction('toggle-handcraft'); return; }
@@ -1446,6 +1548,8 @@ function frame(now: number) {
       preview: state.draft.cells,
       selected: state.selected,
       hovered: state.hovered,
+      wireMode: state.tool === 'wire',
+      wireOrigin: state.tool === 'wire' && state.anchors.length ? state.anchors[0] : -1,
       powerOverlay: state.powerOverlay,
       orbitMode: state.sheet === 'orbit',
       areaBox,

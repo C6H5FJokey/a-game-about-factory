@@ -490,6 +490,39 @@
 }
 .module-pip .item-icon { width: 18px; height: 18px; }
 
+.wire-card {
+  display: grid;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: rgba(14, 28, 48, 0.65);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+.wire-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--cyan-bright);
+}
+.wire-card-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.wire-card-head .action-icon { width: 15px; height: 15px; }
+.wire-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(7, 13, 25, 0.62);
+  font-size: 12px;
+}
+
 .stat-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

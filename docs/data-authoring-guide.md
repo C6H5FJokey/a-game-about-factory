@@ -70,7 +70,7 @@
 | `power` | 否 | `0` | 额定耗电，单位 `0.1 MW`（如 `15` = `1.5 MW`） |
 | `generation` | 否 | `0` | 额定发电（`0.1 MW`）；太阳能为光带峰值发电 |
 | `batteryPower` / `batteryCapacity` | 否 | `0` | 蓄电池充放电功率上限（`0.1 MW`）与容量（`0.1 MW · tick` @ 30 Hz） |
-| `powerRadius` / `wireSpan` | 否 | `0` | 配电节点方形供电半径（格）与自动拉线最大跨距（格） |
+| `wirePorts` / `wireSpan` | 否 | `0` | 电力设施最大接线口数（普通机器 1 / 配电杆 4 / 变电站 12）与手动直连曼哈顿跨距（格） |
 | `speedMultiplierPct` | 否 | `100` | 设备加工速度倍率百分比（如 `100` = `1.0×`） |
 | `moduleSlots` | 否 | `0` | 允许安装速度模块的最大数量（0–4） |
 | `minerRatePerMin` | 否 | `0` | 矿机额定采矿速率（件/分钟） |

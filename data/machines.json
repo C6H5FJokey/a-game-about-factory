@@ -18,44 +18,44 @@
   { "id": "basic-miner", "icon": "basic-miner", "category": "extraction", "unlockPhase": 0, "materials": [{ "item": "iron", "amount": 8 }], "size": [2, 2], "power": 0, "minerRatePerMin": 30, "outputSlots": 1, "moduleSlots": 0, "ports": [
     { "role": "output", "x": 1, "y": 0, "side": "east" }
   ] },
-  { "id": "industrial-miner", "icon": "industrial-miner", "category": "extraction", "unlockPhase": 1, "materials": [{ "item": "iron-plate", "amount": 10 }, { "item": "frame", "amount": 4 }, { "item": "copper-wire", "amount": 4 }], "size": [2, 2], "power": 12, "minerRatePerMin": 60, "outputSlots": 1, "moduleSlots": 2, "ports": [
+  { "id": "industrial-miner", "icon": "industrial-miner", "category": "extraction", "unlockPhase": 1, "materials": [{ "item": "iron-plate", "amount": 10 }, { "item": "frame", "amount": 4 }, { "item": "copper-wire", "amount": 4 }], "size": [2, 2], "power": 12, "wirePorts": 1, "wireSpan": 8, "minerRatePerMin": 60, "outputSlots": 1, "moduleSlots": 2, "ports": [
     { "role": "output", "x": 1, "y": 0, "side": "east" }
   ] },
-  { "id": "reinforced-miner", "icon": "reinforced-miner", "category": "extraction", "unlockPhase": 3, "materials": [{ "item": "frame", "amount": 8 }, { "item": "coil", "amount": 4 }, { "item": "speed-module", "amount": 2 }], "size": [2, 2], "power": 24, "minerRatePerMin": 120, "outputSlots": 2, "moduleSlots": 3, "ports": [
+  { "id": "reinforced-miner", "icon": "reinforced-miner", "category": "extraction", "unlockPhase": 3, "materials": [{ "item": "frame", "amount": 8 }, { "item": "coil", "amount": 4 }, { "item": "speed-module", "amount": 2 }], "size": [2, 2], "power": 24, "wirePorts": 1, "wireSpan": 8, "minerRatePerMin": 120, "outputSlots": 2, "moduleSlots": 3, "ports": [
     { "role": "output", "x": 1, "y": 0, "side": "east" },
     { "role": "output", "x": 1, "y": 1, "side": "east" }
   ] },
 
-  { "id": "smelter", "icon": "smelter", "category": "processing", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 8 }], "size": [2, 2], "power": 15, "speedMultiplierPct": 100, "inputSlots": 1, "outputSlots": 1, "moduleSlots": 2, "ports": [
+  { "id": "smelter", "icon": "smelter", "category": "processing", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 8 }], "size": [2, 2], "power": 15, "wirePorts": 1, "wireSpan": 8, "speedMultiplierPct": 100, "inputSlots": 1, "outputSlots": 1, "moduleSlots": 2, "ports": [
     { "role": "input", "x": 0, "y": 0, "side": "west" },
     { "role": "input", "x": 0, "y": 1, "side": "west" },
     { "role": "output", "x": 1, "y": 0, "side": "east" }
   ] },
-  { "id": "fabricator", "icon": "fabricator", "category": "processing", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 8 }, { "item": "copper-wire", "amount": 4 }], "size": [2, 2], "power": 12, "speedMultiplierPct": 100, "inputSlots": 1, "outputSlots": 1, "moduleSlots": 2, "ports": [
+  { "id": "fabricator", "icon": "fabricator", "category": "processing", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 8 }, { "item": "copper-wire", "amount": 4 }], "size": [2, 2], "power": 12, "wirePorts": 1, "wireSpan": 8, "speedMultiplierPct": 100, "inputSlots": 1, "outputSlots": 1, "moduleSlots": 2, "ports": [
     { "role": "input", "x": 0, "y": 0, "side": "west" },
     { "role": "input", "x": 0, "y": 1, "side": "west" },
     { "role": "output", "x": 1, "y": 0, "side": "east" }
   ] },
-  { "id": "assembler", "icon": "assembler", "category": "processing", "unlockPhase": 1, "materials": [{ "item": "iron-plate", "amount": 12 }, { "item": "frame", "amount": 6 }, { "item": "copper-wire", "amount": 8 }], "size": [3, 2], "power": 25, "speedMultiplierPct": 100, "inputSlots": 1, "outputSlots": 1, "moduleSlots": 2, "ports": [
+  { "id": "assembler", "icon": "assembler", "category": "processing", "unlockPhase": 1, "materials": [{ "item": "iron-plate", "amount": 12 }, { "item": "frame", "amount": 6 }, { "item": "copper-wire", "amount": 8 }], "size": [3, 2], "power": 25, "wirePorts": 1, "wireSpan": 8, "speedMultiplierPct": 100, "inputSlots": 1, "outputSlots": 1, "moduleSlots": 2, "ports": [
     { "role": "input", "x": 0, "y": 0, "side": "west" },
     { "role": "input", "x": 0, "y": 1, "side": "west" },
     { "role": "output", "x": 2, "y": 0, "side": "east" }
   ] },
-  { "id": "splicer", "icon": "splicer", "category": "processing", "unlockPhase": 1, "materials": [{ "item": "frame", "amount": 16 }, { "item": "coil", "amount": 8 }, { "item": "lens", "amount": 6 }], "size": [3, 3], "power": 40, "speedMultiplierPct": 100, "inputSlots": 1, "outputSlots": 1, "moduleSlots": 3, "ports": [
+  { "id": "splicer", "icon": "splicer", "category": "processing", "unlockPhase": 1, "materials": [{ "item": "frame", "amount": 16 }, { "item": "coil", "amount": 8 }, { "item": "lens", "amount": 6 }], "size": [3, 3], "power": 40, "wirePorts": 1, "wireSpan": 8, "speedMultiplierPct": 100, "inputSlots": 1, "outputSlots": 1, "moduleSlots": 3, "ports": [
     { "role": "input", "x": 0, "y": 0, "side": "west" },
     { "role": "input", "x": 0, "y": 1, "side": "west" },
     { "role": "input", "x": 0, "y": 2, "side": "west" },
     { "role": "output", "x": 2, "y": 1, "side": "east" }
   ] },
 
-  { "id": "pole", "icon": "pole", "category": "power", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 2 }, { "item": "copper-wire", "amount": 2 }], "size": [1, 1], "powerRadius": 5, "wireSpan": 9 },
-  { "id": "substation", "icon": "substation", "category": "power", "unlockPhase": 3, "materials": [{ "item": "frame", "amount": 8 }, { "item": "coil", "amount": 8 }], "size": [2, 2], "powerRadius": 11, "wireSpan": 16, "ports": [] },
-  { "id": "generator", "icon": "generator", "category": "power", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 12 }, { "item": "copper-wire", "amount": 4 }], "size": [3, 2], "generation": 120, "inputSlots": 1, "ports": [
+  { "id": "pole", "icon": "pole", "category": "power", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 2 }, { "item": "copper-wire", "amount": 2 }], "size": [1, 1], "wirePorts": 4, "wireSpan": 10 },
+  { "id": "substation", "icon": "substation", "category": "power", "unlockPhase": 3, "materials": [{ "item": "frame", "amount": 8 }, { "item": "coil", "amount": 8 }], "size": [2, 2], "wirePorts": 12, "wireSpan": 18, "ports": [] },
+  { "id": "generator", "icon": "generator", "category": "power", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 12 }, { "item": "copper-wire", "amount": 4 }], "size": [3, 2], "generation": 120, "wirePorts": 1, "wireSpan": 8, "inputSlots": 1, "ports": [
     { "role": "input", "x": 0, "y": 0, "side": "west" },
     { "role": "input", "x": 0, "y": 1, "side": "west" }
   ] },
-  { "id": "solar", "icon": "solar", "category": "power", "unlockPhase": 2, "materials": [{ "item": "frame", "amount": 6 }, { "item": "lens", "amount": 4 }, { "item": "copper-wire", "amount": 6 }], "size": [2, 2], "generation": 180, "ports": [] },
-  { "id": "battery", "icon": "battery", "category": "power", "unlockPhase": 1, "materials": [{ "item": "frame", "amount": 6 }, { "item": "copper-wire", "amount": 8 }, { "item": "silicon", "amount": 4 }], "size": [2, 2], "batteryPower": 80, "batteryCapacity": 72000, "ports": [] },
+  { "id": "solar", "icon": "solar", "category": "power", "unlockPhase": 2, "materials": [{ "item": "frame", "amount": 6 }, { "item": "lens", "amount": 4 }, { "item": "copper-wire", "amount": 6 }], "size": [2, 2], "generation": 180, "wirePorts": 1, "wireSpan": 8, "ports": [] },
+  { "id": "battery", "icon": "battery", "category": "power", "unlockPhase": 1, "materials": [{ "item": "frame", "amount": 6 }, { "item": "copper-wire", "amount": 8 }, { "item": "silicon", "amount": 4 }], "size": [2, 2], "batteryPower": 80, "batteryCapacity": 72000, "wirePorts": 1, "wireSpan": 8, "ports": [] },
 
   { "id": "hub", "icon": "hub", "category": "none", "unlockPhase": 0, "materials": [], "size": [3, 3], "inputSlots": 4, "ports": [
     { "role": "input", "x": 1, "y": 0, "side": "north" },
@@ -63,7 +63,7 @@
     { "role": "input", "x": 1, "y": 2, "side": "south" },
     { "role": "input", "x": 0, "y": 1, "side": "west" }
   ] },
-  { "id": "station", "icon": "station", "category": "orbital", "unlockPhase": 1, "materials": [{ "item": "frame", "amount": 16 }, { "item": "copper-wire", "amount": 12 }], "size": [3, 3], "power": 100, "inputSlots": 2, "ports": [
+  { "id": "station", "icon": "station", "category": "orbital", "unlockPhase": 1, "materials": [{ "item": "frame", "amount": 16 }, { "item": "copper-wire", "amount": 12 }], "size": [3, 3], "power": 100, "wirePorts": 1, "wireSpan": 8, "inputSlots": 2, "ports": [
     { "role": "input", "x": 1, "y": 0, "side": "north" },
     { "role": "input", "x": 2, "y": 1, "side": "east" },
     { "role": "input", "x": 1, "y": 2, "side": "south" },

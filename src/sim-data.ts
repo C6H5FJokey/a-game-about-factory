@@ -15,7 +15,7 @@ export type Design = {
   generation: number;
   batteryPower: number;
   batteryCapacity: number;
-  powerRadius: number;
+  wirePorts: number;
   wireSpan: number;
   minerRate: number;
   moduleSlots: number;
@@ -102,7 +102,7 @@ export function readDirectory(buffer: ArrayBuffer) {
     const generation = words[i + DesignRecord.generation];
     const batteryPower = words[i + DesignRecord.batteryPower];
     const batteryCapacity = words[i + DesignRecord.batteryCapacity];
-    const powerRadius = words[i + DesignRecord.powerRadius];
+    const wirePorts = words[i + DesignRecord.wirePorts];
     const wireSpan = words[i + DesignRecord.wireSpan];
     const minerRate = words[i + DesignRecord.minerRate];
     const moduleSlots = words[i + DesignRecord.moduleSlots];
@@ -123,7 +123,7 @@ export function readDirectory(buffer: ArrayBuffer) {
     }
     designs.set(kind, {
       kind, unlockPhase, demand, generation, batteryPower, batteryCapacity,
-      powerRadius, wireSpan, minerRate, moduleSlots, materials,
+      wirePorts, wireSpan, minerRate, moduleSlots, materials,
       beltTier, lanes, rate, laneCapacity, ports,
     });
   }
@@ -296,6 +296,8 @@ export function gridStats(data: Int32Array, group: number): GridStats | undefine
   };
 }
 
+const wireGraphCache = new WeakMap<Int32Array, Map<number, number[]>>();
+
 export function wireLinks(data: Int32Array): WireLinkData[] {
   const layout = snapshotLayout(data);
   if (!layout) return [];
@@ -309,6 +311,41 @@ export function wireLinks(data: Int32Array): WireLinkData[] {
     });
   }
   return out;
+}
+
+function wireAdjacency(data: Int32Array): Map<number, number[]> {
+  const layout = snapshotLayout(data);
+  const key = layout?.wireLinks ?? data;
+  let adj = wireGraphCache.get(key);
+  if (adj) return adj;
+  adj = new Map();
+  if (layout) {
+    const raw = layout.wireLinks;
+    for (let i = 0; i < raw.length; i += WireLinkRecord.words) {
+      const a = raw[i + WireLinkRecord.fromTile];
+      const b = raw[i + WireLinkRecord.toTile];
+      let la = adj.get(a);
+      if (!la) { la = []; adj.set(a, la); }
+      la.push(b);
+      let lb = adj.get(b);
+      if (!lb) { lb = []; adj.set(b, lb); }
+      lb.push(a);
+    }
+  }
+  wireGraphCache.set(key, adj);
+  return adj;
+}
+
+export function wireNeighbors(data: Int32Array, anchor: number): number[] {
+  return wireAdjacency(data).get(anchor) ?? [];
+}
+
+export function wireDegree(data: Int32Array, anchor: number): number {
+  return wireNeighbors(data, anchor).length;
+}
+
+export function hasWireBetween(data: Int32Array, a: number, b: number): boolean {
+  return wireNeighbors(data, a).includes(b);
 }
 
 export function faultTiles(data: Int32Array): number[] {

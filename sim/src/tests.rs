@@ -31,11 +31,16 @@ fn basic_miner_auto_outputs_to_belt_and_smelter_into_hub() {
     let iron_plate_key = RECIPES.iter().find(|r| r.recipe.output == IRON_PLATE).unwrap().key;
     assert_eq!(w.select_recipe(index(56, 40), w.cells[index(56, 40)].identity, iron_plate_key), 1);
 
-    // Connect power: Generator at (56, 44) + Pole at (56, 42)
+    // Connect power manually: Generator -> Pole -> Smelter
     w.stock[IRON_PLATE as usize] += 100;
     w.stock[COPPER_WIRE as usize] += 50;
     assert_eq!(w.place(index(56, 44), GENERATOR.into(), 0), 1);
     assert_eq!(w.place(index(56, 42), POLE.into(), 0), 1);
+    // Unwired machines stay offline (no wireless power radius)
+    assert_eq!(w.cells[index(56, 40)].group, 0);
+    assert_eq!(w.cells[index(56, 44)].group, 0);
+    assert_eq!(w.toggle_wire(index(56, 44), index(56, 42)), 1);
+    assert_eq!(w.toggle_wire(index(56, 42), index(56, 40)), 1);
     assert!(w.cells[index(56, 40)].group > 0);
     assert_eq!(w.cells[index(56, 40)].group, w.cells[index(56, 44)].group);
     // Quick-fill coal into generator
@@ -66,30 +71,61 @@ fn basic_miner_auto_outputs_to_belt_and_smelter_into_hub() {
 }
 
 #[test]
-fn power_poles_connect_locally_but_never_cross_chasm() {
+fn manual_manhattan_wiring_enforces_range_ports_disconnect_and_chasm() {
     let mut w = World::new();
-    w.progression.phase = 2;
-    w.progression.regions_mask = 0b111;
-    w.stock[IRON_PLATE as usize] = 200;
-    w.stock[COPPER_WIRE as usize] = 200;
-
-    // Two poles 6 tiles apart on flat land -> same grid & wire link
-    assert_eq!(w.place(index(50, 45), POLE.into(), 0), 1);
-    assert_eq!(w.place(index(56, 45), POLE.into(), 0), 1);
-    assert_eq!(w.cells[index(50, 45)].group, w.cells[index(56, 45)].group);
-    assert!(!w.wire_links.is_empty());
-
-    // Two poles on opposite sides of East Chasm (x=89 vs x=99, wait chasm ~92..96 -> distance 10, let's test substation span 16 across x=88 vs x=100)
     w.progression.phase = 3;
-    w.stock[FRAME as usize] = 100;
-    w.stock[COIL as usize] = 100;
+    w.progression.regions_mask = 0b111;
+    w.stock[IRON_PLATE as usize] = 400;
+    w.stock[COPPER_WIRE as usize] = 400;
+    w.stock[FRAME as usize] = 200;
+    w.stock[COIL as usize] = 200;
+
+    // 1. Exact Manhattan span test for Pole (span = 10): dx=6, dy=4 => 10 OK; dx=6, dy=5 => 11 rejected (-35)
+    let p0 = index(50, 45);
+    let p_ok = index(56, 49);
+    let p_far = index(56, 50);
+    assert_eq!(w.place(p0, POLE.into(), 0), 1);
+    assert_eq!(w.place(p_ok, POLE.into(), 0), 1);
+    assert_eq!(w.place(p_far, POLE.into(), 0), 1);
+    // No auto-wiring on placement
+    assert!(w.wire_links.is_empty());
+    assert_eq!(w.toggle_wire(p0, p_far), -35);
+    assert_eq!(w.toggle_wire(p0, p_ok), 1);
+    assert_eq!(w.cells[p0].group, w.cells[p_ok].group);
+    assert_eq!(w.wire_links.len(), 1);
+
+    // 2. Disconnect existing wire returns 2 and clears grid
+    assert_eq!(w.toggle_wire(p0, p_ok), 2);
+    assert_eq!(w.cells[p0].group, 0);
+    assert!(w.wire_links.is_empty());
+
+    // 3. Machine 1-port cap & Pole 4-port cap (-34)
+    let s1 = index(52, 45);
+    let s2 = index(52, 48);
+    let p1 = index(48, 45);
+    let p2 = index(48, 47);
+    let p3 = index(48, 49);
+    assert_eq!(w.place(s1, SMELTER.into(), 0), 1);
+    assert_eq!(w.place(s2, SMELTER.into(), 0), 1);
+    assert_eq!(w.place(p1, POLE.into(), 0), 1);
+    assert_eq!(w.place(p2, POLE.into(), 0), 1);
+    assert_eq!(w.place(p3, POLE.into(), 0), 1);
+    assert_eq!(w.toggle_wire(p0, s1), 1);
+    // Smelter already used its 1 terminal -> second wire rejected (-34)
+    assert_eq!(w.toggle_wire(p1, s1), -34);
+    // Pole p0 fills remaining 3 terminals (total 4), then 5th rejected (-34)
+    assert_eq!(w.toggle_wire(p0, p1), 1);
+    assert_eq!(w.toggle_wire(p0, p2), 1);
+    assert_eq!(w.toggle_wire(p0, p3), 1);
+    assert_eq!(w.toggle_wire(p0, s2), -34);
+
+    // 4. Non-electrical Hub cannot be wired (-33)
+    assert_eq!(w.toggle_wire(p_ok, hub_tile()), -33);
+
+    // 5. Wires never cross polar chasm (-36) even within Substation Manhattan span (18)
     assert_eq!(w.place(index(88, 42), SUBSTATION.into(), 0), 1);
     assert_eq!(w.place(index(100, 42), SUBSTATION.into(), 0), 1);
-    assert_ne!(
-        w.cells[index(88, 42)].group,
-        w.cells[index(100, 42)].group,
-        "power lines must not bridge across a polar chasm"
-    );
+    assert_eq!(w.toggle_wire(index(88, 42), index(100, 42)), -36);
 }
 
 #[test]
@@ -159,10 +195,13 @@ fn full_four_phase_progression_solar_dawn_and_save_roundtrip() {
 
     let st0 = station_tile(0);
     assert_eq!(w.place(st0, STATION.into(), 0), 1);
-    // Place 2 generators + battery + pole next to station (76, 22)
+    // Place 2 generators + pole next to station (76, 22) and manually wire them together!
     assert_eq!(w.place(index(72, 22), GENERATOR.into(), 0), 1);
     assert_eq!(w.place(index(72, 25), GENERATOR.into(), 0), 1);
     assert_eq!(w.place(index(75, 25), POLE.into(), 0), 1);
+    assert_eq!(w.toggle_wire(index(75, 25), index(72, 22)), 1);
+    assert_eq!(w.toggle_wire(index(75, 25), index(72, 25)), 1);
+    assert_eq!(w.toggle_wire(index(75, 25), st0), 1);
     assert!(w.quick_fill(index(72, 22), w.cells[index(72, 22)].identity) > 0);
     assert!(w.quick_fill(index(72, 25), w.cells[index(72, 25)].identity) > 0);
     assert!(w.quick_fill(st0, w.cells[st0].identity) > 0);
@@ -185,10 +224,11 @@ fn full_four_phase_progression_solar_dawn_and_save_roundtrip() {
     assert_eq!(w.progression.phase, 2);
     assert_eq!(w.progression.regions_mask, 0b111); // East Valley & West Highland unlocked!
 
-    // Solar Array surges during daylight sweep
+    // Solar Array surges during daylight sweep once wired into the grid
     w.stock[LENS as usize] = 20;
     let solar_tile = index(73, 27);
     assert_eq!(w.place(solar_tile, SOLAR.into(), 0), 1);
+    assert_eq!(w.toggle_wire(index(75, 25), solar_tile), 1);
     w.orbit.sun_until = w.tick + 10 * HZ;
     let mut saw_solar = false;
     for _ in 0..(10 * HZ) {
@@ -200,16 +240,20 @@ fn full_four_phase_progression_solar_dawn_and_save_roundtrip() {
     }
     assert!(saw_solar, "Solar array must generate power when sunbeam sweeps over it");
 
-    // V20 Save & Restore round-trip + V14 rejection
+    // V21 Save & Restore round-trip (preserving manual wires) + legacy V14/V20 rejection
     let mut saved = Vec::new();
     w.write_save(&mut saved);
-    let restored = World::read_save(&saved).expect("V20 save must round-trip");
+    let restored = World::read_save(&saved).expect("V21 save must round-trip");
     assert_eq!(restored.progression.phase, 2);
     assert_eq!(restored.orbit.modules, 1);
     assert_eq!(restored.cells[solar_tile].kind, SOLAR);
+    assert_eq!(restored.wires.len(), 4);
+    assert_eq!(restored.cells[solar_tile].group, restored.cells[st0].group);
 
-    // Reject legacy V14 save cleanly with -25
+    // Reject legacy V14 & V20 save cleanly with -25
     let legacy_fake = vec![14, 100, 0, 0];
     assert_eq!(World::read_save(&legacy_fake).err(), Some(-25));
+    let v20_fake = vec![20, 128, 84, 16];
+    assert_eq!(World::read_save(&v20_fake).err(), Some(-25));
     let _ = PROG_CAMPAIGN;
 }

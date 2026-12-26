@@ -199,13 +199,15 @@ export function renderDraftBar(data: Int32Array, state: AppState, canConfirm: bo
   if (state.tool === undefined) return '';
   const name = typeof state.tool === 'number'
     ? MACHINE[state.tool].name
-    : state.tool === 'remove'
-      ? t('ui.dismantle')
-      : state.tool === 'pipette'
-        ? t('ui.pipette')
-        : state.tool === 'capture'
-          ? '框选蓝图'
-          : state.blueprints.find(b => b.id === state.stamping?.id)?.name ?? '蓝图部署';
+    : state.tool === 'wire'
+      ? '手动连线'
+      : state.tool === 'remove'
+        ? t('ui.dismantle')
+        : state.tool === 'pipette'
+          ? t('ui.pipette')
+          : state.tool === 'capture'
+            ? '框选蓝图'
+            : state.blueprints.find(b => b.id === state.stamping?.id)?.name ?? '蓝图部署';
 
   const costs = state.draft.materials.map(({ item, count }: Material) => {
     const avail = constructionAvailable(data, item);
@@ -223,9 +225,10 @@ export function renderDraftBar(data: Int32Array, state: AppState, canConfirm: bo
       ${supplyText ? `<span style="color:var(--cyan);font-size:11.5px">${textHtml(supplyText)}</span>` : ''}
     </div>
     <div class="draft-btns">
+      ${state.tool === 'wire' && state.anchors.length ? `<button type="button" class="btn btn--sm" data-action="wire-reset">重选起点</button>` : ''}
       ${isBelt && state.anchors.length > 1 ? `<button type="button" class="btn btn--sm" data-action="back-path">${textHtml(t('ui.undo'))}</button>` : ''}
       ${canRotate ? `<button type="button" class="btn btn--sm" data-action="rotate-draft" title="旋转 (R)">${actionIcon('rotate')} ${textHtml(t('ui.rotate'))}</button>` : ''}
-      ${state.tool !== 'pipette' ? `<button type="button" class="btn btn--primary btn--sm" data-action="confirm-draft" ${canConfirm ? '' : 'disabled'}>${actionIcon('check')} ${textHtml(state.tool === 'capture' ? '保存' : state.tool === 'remove' ? '拆除' : t('ui.confirm'))}</button>` : ''}
+      ${state.tool !== 'pipette' && state.tool !== 'wire' ? `<button type="button" class="btn btn--primary btn--sm" data-action="confirm-draft" ${canConfirm ? '' : 'disabled'}>${actionIcon('check')} ${textHtml(state.tool === 'capture' ? '保存' : state.tool === 'remove' ? '拆除' : t('ui.confirm'))}</button>` : ''}
       <button type="button" class="btn btn--ghost btn--sm" data-action="cancel-draft" title="取消 (Esc / 右键)">${actionIcon('close')}</button>
     </div>
   `;

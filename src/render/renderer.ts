@@ -1,10 +1,10 @@
 import {
   CityField, Field, H, HZ, Kind, Meta, STEP, Terrain, W,
-  cell, cityValue, isPowerNode, isTransport, xy, type PreviewCell,
+  cell, cityValue, isPowerNode, isTransport, wirePortsOf, wireSpanOf, xy, type PreviewCell,
 } from '../model';
 import { content, ArrivalRecord, CargoRecord } from '../generated-content';
-import { beltArrivalData, cargoIndex, design, transportPorts, wireLinks } from '../sim-data';
-import { machineAnchor, machinePortTiles, machineSize, previewPorts, transportLinks } from '../machine-layout';
+import { beltArrivalData, cargoIndex, design, gridStats, transportPorts, wireLinks } from '../sim-data';
+import { evaluateWire, machineAnchor, machinePortTiles, machineSize, previewPorts, transportLinks } from '../machine-layout';
 import { Camera } from './camera';
 import { INSTANCED_FS, INSTANCED_VS, TERRAIN_FS, TERRAIN_VS } from './shaders';
 
@@ -43,6 +43,8 @@ export type RenderScene = {
   preview: PreviewCell[];
   selected: number;
   hovered: number;
+  wireMode: boolean;
+  wireOrigin: number;
   powerOverlay: boolean;
   orbitMode: boolean;
   areaBox: [number, number] | null;
@@ -229,24 +231,49 @@ export class Renderer {
     this.push((x1 + x2) / 2, (y1 + y2) / 2, Math.hypot(dx, dy), weight, color, 0, Math.atan2(dy, dx));
   }
 
-  private catenary(x1: number, y1: number, x2: number, y2: number, color: Color, glowColor: Color, timeSec: number) {
+  private catenary(x1: number, y1: number, x2: number, y2: number, color: Color, glowColor: Color, pinColor?: Color) {
     const dist = Math.hypot(x2 - x1, y2 - y1);
-    const sag = Math.min(0.65, dist * 0.055);
-    const segs = 6;
+    const sag = Math.min(0.62, dist * 0.052);
+    const segs = 7;
     let px = x1, py = y1;
     for (let s = 1; s <= segs; s++) {
       const t = s / segs;
       const nx = x1 + (x2 - x1) * t;
       const ny = y1 + (y2 - y1) * t + Math.sin(t * Math.PI) * sag;
-      this.stroke(px, py, nx, ny, 0.085, glowColor);
-      this.stroke(px, py, nx, ny, 0.042, color);
+      this.stroke(px, py, nx, ny, 0.145, glowColor);
+      this.stroke(px, py, nx, ny, 0.068, color);
       px = nx; py = ny;
     }
-    // Subtle traveling energy pulse
-    const pulseT = (timeSec * 0.45 + (x1 + y1) * 0.13) % 1;
-    const ex = x1 + (x2 - x1) * pulseT;
-    const ey = y1 + (y2 - y1) * pulseT + Math.sin(pulseT * Math.PI) * sag;
-    this.push(ex, ey, 0.24, 0.24, COL_TEAL, 2, 0, 0, 2.2);
+    const pin = pinColor ?? color;
+    this.push(x1, y1, 0.17, 0.17, pin, 2);
+    this.push(x2, y2, 0.17, 0.17, pin, 2);
+  }
+
+  private drawManhattanRange(anchor: number, kind: number, dir: number, span: number, fillCol: Color, edgeCol: Color) {
+    if (anchor < 0 || span <= 0) return;
+    const [x0, y0] = xy(anchor);
+    const [w, h] = machineSize(kind, dir);
+    const cx = x0 + w / 2, cy = y0 + h / 2;
+    // Soft diamond backdrop (shape=3 is L1 diamond |u|+|v| <= 1)
+    this.push(cx, cy, (span + w * 0.5) * 2, (span + h * 0.5) * 2, fillCol, 3);
+    // Exact 8-vertex Manhattan octagon perimeter matching footprint_manhattan <= span!
+    const pts: [number, number][] = [
+      [x0 + 0.5, y0 - span],
+      [x0 + w - 0.5, y0 - span],
+      [x0 + w + span, y0 + 0.5],
+      [x0 + w + span, y0 + h - 0.5],
+      [x0 + w - 0.5, y0 + h + span],
+      [x0 + 0.5, y0 + h + span],
+      [x0 - span, y0 + h - 0.5],
+      [x0 - span, y0 + 0.5],
+    ];
+    for (let i = 0; i < pts.length; i++) {
+      const [ax, ay] = pts[i];
+      const [bx, by] = pts[(i + 1) % pts.length];
+      if (Math.hypot(bx - ax, by - ay) > 0.01) {
+        this.stroke(ax, ay, bx, by, 0.07, edgeCol);
+      }
+    }
   }
 
   private drawCities(data: Int32Array, timeSec: number, beamX: number, beamInt: number) {
@@ -647,7 +674,7 @@ export class Renderer {
       this.dirty = false;
     }
 
-    const { data, preview, selected, hovered, powerOverlay, areaBox } = scene;
+    const { data, preview, selected, hovered, wireMode, wireOrigin, powerOverlay, areaBox } = scene;
     if (!this.mapUploaded) this.uploadTerrainTexture(data);
 
     const timeSec = scene.now * 0.001;
@@ -680,23 +707,25 @@ export class Renderer {
     // 2A. Cities
     this.drawCities(data, timeSec, beamX, beamInt);
 
-    // 2B. Power Coverage Overlay (when powerOverlay active or placing Pole/Substation)
-    const placingPower = preview.some(p => isPowerNode(p.kind));
-    if (powerOverlay || placingPower) {
-      for (let y = Math.max(0, top - 12); y < Math.min(H, bottom + 12); y++) {
-        for (let x = Math.max(0, left - 12); x < Math.min(W, right + 12); x++) {
+    // 2B. Manhattan Power Reach Overlay (powerOverlay, placing electrical building, or active wire tool!)
+    const hoveredAnchor = hovered >= 0 ? machineAnchor(data, hovered) : -1;
+    if (powerOverlay) {
+      for (let y = Math.max(0, top - 18); y < Math.min(H, bottom + 18); y++) {
+        for (let x = Math.max(0, left - 18); x < Math.min(W, right + 18); x++) {
           const tile = y * W + x;
           const k = cell(data, tile, Field.Kind);
           if (!isPowerNode(k)) continue;
-          const r = design(k)?.powerRadius ?? 5;
-          const [mw, mh] = machineSize(k, 0);
-          const span = r * 2 + mw;
-          this.push(x + mw / 2, y + mh / 2, span, span, rgba(56, 189, 248, 0.11), 1);
-          this.stroke(x + mw / 2 - span / 2, y + mh / 2 - span / 2, x + mw / 2 + span / 2, y + mh / 2 - span / 2, 0.06, rgba(56, 189, 248, 0.35));
-          this.stroke(x + mw / 2 - span / 2, y + mh / 2 + span / 2, x + mw / 2 + span / 2, y + mh / 2 + span / 2, 0.06, rgba(56, 189, 248, 0.35));
-          this.stroke(x + mw / 2 - span / 2, y + mh / 2 - span / 2, x + mw / 2 - span / 2, y + mh / 2 + span / 2, 0.06, rgba(56, 189, 248, 0.35));
-          this.stroke(x + mw / 2 + span / 2, y + mh / 2 - span / 2, x + mw / 2 + span / 2, y + mh / 2 + span / 2, 0.06, rgba(56, 189, 248, 0.35));
+          const span = wireSpanOf(k);
+          this.drawManhattanRange(tile, k, cell(data, tile, Field.Direction), span, rgba(56, 189, 248, 0.07), rgba(56, 189, 248, 0.30));
         }
+      }
+    }
+    if (wireMode) {
+      const rangeAnchor = wireOrigin >= 0 ? wireOrigin : (hoveredAnchor >= 0 && wirePortsOf(cell(data, hoveredAnchor, Field.Kind)) > 0 ? hoveredAnchor : -1);
+      if (rangeAnchor >= 0) {
+        const rk = cell(data, rangeAnchor, Field.Kind);
+        const rd = cell(data, rangeAnchor, Field.Direction);
+        this.drawManhattanRange(rangeAnchor, rk, rd, wireSpanOf(rk), rgba(56, 189, 248, 0.11), rgba(56, 206, 255, 0.58));
       }
     }
 
@@ -790,18 +819,90 @@ export class Renderer {
       }
     }
 
-    // 2F. Catenary Power Lines & Cross-Chasm Aerial Cableways
+    // 2F. Non-Directional Catenary Power Lines (status-colored by live grid health) & Aerial Cableways
     const selGrid = selected >= 0 ? cell(data, selected, Field.Grid) : 0;
+    const wireGrid = wireOrigin >= 0 ? cell(data, wireOrigin, Field.Grid) : 0;
+    const faultPulse = 0.78 + 0.22 * Math.sin(timeSec * 6.0);
     for (const link of wireLinks(data)) {
       const [ax, ay] = xy(link.fromTile), [bx, by] = xy(link.toTile);
-      const [aw, ah] = machineSize(cell(data, link.fromTile, Field.Kind), 0);
-      const [bw, bh] = machineSize(cell(data, link.toTile, Field.Kind), 0);
-      const highlight = powerOverlay || placingPower || (selGrid > 0 && link.grid === selGrid);
-      const wireCol = highlight ? rgba(56, 206, 255, 0.85) : rgba(56, 189, 248, 0.40);
-      const glowCol = highlight ? rgba(56, 189, 248, 0.28) : rgba(56, 189, 248, 0.08);
-      this.catenary(ax + aw / 2, ay + ah / 2, bx + bw / 2, by + bh / 2, wireCol, glowCol, timeSec);
+      const ka = cell(data, link.fromTile, Field.Kind), da = cell(data, link.fromTile, Field.Direction);
+      const kb = cell(data, link.toTile, Field.Kind), db = cell(data, link.toTile, Field.Direction);
+      const [aw, ah] = machineSize(ka, da);
+      const [bw, bh] = machineSize(kb, db);
+      const g = gridStats(data, link.grid);
+      const powered = Boolean(g && (g.generation + g.discharge) > 0);
+      const overloaded = Boolean(g && g.demand > g.generation + g.discharge);
+      const highlight = powerOverlay || wireMode || (selGrid > 0 && link.grid === selGrid) || (wireGrid > 0 && link.grid === wireGrid);
+      let wireCol: Color, glowCol: Color, pinCol: Color;
+      if (overloaded) {
+        wireCol = rgba(251, 113, 133, 0.88 * faultPulse);
+        glowCol = rgba(251, 113, 133, 0.28 * faultPulse);
+        pinCol = COL_CORAL;
+      } else if (powered) {
+        wireCol = highlight ? rgba(72, 214, 255, 0.92) : rgba(56, 189, 248, 0.70);
+        glowCol = highlight ? rgba(56, 189, 248, 0.30) : rgba(56, 189, 248, 0.14);
+        pinCol = COL_TEAL;
+      } else {
+        wireCol = highlight ? rgba(164, 186, 212, 0.78) : rgba(124, 146, 174, 0.56);
+        glowCol = rgba(100, 122, 152, 0.10);
+        pinCol = rgba(156, 178, 206, 0.85);
+      }
+      this.catenary(ax + aw / 2, ay + ah / 2, bx + bw / 2, by + bh / 2, wireCol, glowCol, pinCol);
     }
     this.drawFreightLines(data, timeSec);
+
+    // 2F-2. Live Manual Wiring Targets & Preview Cable
+    if (wireMode && wireOrigin >= 0) {
+      const ok = cell(data, wireOrigin, Field.Kind);
+      const od = cell(data, wireOrigin, Field.Direction);
+      const [ox, oy] = xy(wireOrigin);
+      const [ow, oh] = machineSize(ok, od);
+      this.drawSelectionFrame(wireOrigin, COL_GOLD, ow, oh);
+
+      // Highlight reachable targets in viewport
+      this.drawn.fill(0);
+      for (let y = top; y < bottom; y++) {
+        for (let x = left; x < right; x++) {
+          const anchor = machineAnchor(data, y * W + x);
+          if (anchor < 0 || anchor === wireOrigin || this.drawn[anchor]) continue;
+          this.drawn[anchor] = 1;
+          const tk = cell(data, anchor, Field.Kind);
+          if (wirePortsOf(tk) <= 0) continue;
+          const check = evaluateWire(data, wireOrigin, anchor);
+          if (check.status === 'connect') {
+            const [tw, th] = machineSize(tk, cell(data, anchor, Field.Direction));
+            this.drawSelectionFrame(anchor, rgba(52, 211, 153, 0.85), tw, th);
+          } else if (check.status === 'disconnect') {
+            const [tw, th] = machineSize(tk, cell(data, anchor, Field.Direction));
+            this.drawSelectionFrame(anchor, rgba(245, 158, 11, 0.85), tw, th);
+          }
+        }
+      }
+
+      // Live sagging preview wire from origin to hovered building or cursor tile
+      if (hovered >= 0 && hoveredAnchor !== wireOrigin) {
+        let tx = (hovered % W) + 0.5, ty = Math.floor(hovered / W) + 0.5;
+        let lineCol = rgba(148, 184, 226, 0.55);
+        let glowCol = rgba(148, 184, 226, 0.14);
+        if (hoveredAnchor >= 0 && wirePortsOf(cell(data, hoveredAnchor, Field.Kind)) > 0) {
+          const [hx, hy] = xy(hoveredAnchor);
+          const [hw, hh] = machineSize(cell(data, hoveredAnchor, Field.Kind), cell(data, hoveredAnchor, Field.Direction));
+          tx = hx + hw / 2; ty = hy + hh / 2;
+          const check = evaluateWire(data, wireOrigin, hoveredAnchor);
+          if (check.status === 'connect') {
+            lineCol = COL_EMERALD;
+            glowCol = rgba(52, 211, 153, 0.34);
+          } else if (check.status === 'disconnect') {
+            lineCol = COL_AMBER;
+            glowCol = rgba(245, 158, 11, 0.34);
+          } else {
+            lineCol = COL_CORAL;
+            glowCol = rgba(251, 113, 133, 0.28);
+          }
+        }
+        this.catenary(ox + ow / 2, oy + oh / 2, tx, ty, lineCol, glowCol, lineCol);
+      }
+    }
 
     // 2G. Hand-mine chip spark particle
     if (scene.chipTile >= 0 && scene.chip > 0) {
@@ -842,9 +943,7 @@ export class Renderer {
       const col = part.conflict ? COL_CORAL : COL_GOLD;
       const [w, h] = part.kind > 0 ? machineSize(part.kind, part.dir) : [1, 1];
       if (isPowerNode(part.kind) && !part.conflict) {
-        const r = design(part.kind)?.powerRadius ?? 5;
-        const span = r * 2 + w;
-        this.push(x + w / 2, y + h / 2, span, span, rgba(56, 189, 248, 0.16), 1);
+        this.drawManhattanRange(part.tile, part.kind, part.dir, wireSpanOf(part.kind), rgba(56, 189, 248, 0.14), rgba(56, 206, 255, 0.55));
       }
       if (isTransport(part.kind)) {
         this.push(x + 0.5, y + 0.5, 0.96, 0.96, [col[0], col[1], col[2], part.conflict ? 0.22 : 0.08], 1);

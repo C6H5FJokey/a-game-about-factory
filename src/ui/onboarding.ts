@@ -90,38 +90,44 @@ function scanWorldLayout(data: Int32Array): LayoutScan {
 export function inspectOnboarding(data: Int32Array): OnboardingState {
   const scan = scanWorldLayout(data);
   const hasPower = data[Meta.TotalGeneration] > 0;
+  const genWired = scan.generatorTile >= 0 && cell(data, scan.generatorTile, Field.Grid) > 0;
   const hasIronDelivered = (data[Meta.PhaseDelivered + 0] ?? 0) > 0;
   const smelterHasRecipe =
     scan.smelterTiles.some(tile => Boolean(selectedRecipe(data, tile))) ||
     (scan.hasSmelter && (data[Meta.TotalDemand] > 0 || hasIronDelivered));
+  const smelterWired = scan.smelterTiles.some(tile => cell(data, tile, Field.Grid) > 0);
 
   const powerDetail = !scan.hasGenerator
-    ? '冶炼炉和加工台需要通电！建一座「火电机组」，点开它一键填入背包里的煤即可稳定发电 12 MW。'
-    : !hasPower
-      ? '已放好火电机组！点一下它，再点右侧「一键填入煤燃料」即可点火发电。'
-      : '已发电！在火电机组与加工区之间放一根「配电杆」，蓝圈覆盖到的机器才会通电。';
+    ? '加工机器需要接电！先建一座「火电机组」（12 MW），再放一根 4 口「配电杆」或直接拉线到机器。'
+    : !genWired
+      ? '已放好火电机组！按 F（或点底栏「连线」）在曼哈顿距离内把火电机组手动直连到「配电杆」或「冶炼炉」（拉线免费）。'
+      : '已连入电网！点一下火电机组并点击「一键填入煤燃料」即可点火发电 12 MW。';
 
   const powerActions: OnboardingAction[] = !scan.hasGenerator
     ? [
         { kind: 'tool', tool: Kind.Generator, label: '选用火电机组', primary: true },
-        { kind: 'tool', tool: Kind.Pole, label: '选用配电杆' },
+        { kind: 'tool', tool: Kind.Pole, label: '选用配电杆 (4口)' },
       ]
-    : !hasPower
+    : !genWired
       ? [
-          { kind: 'action', id: `focus-tile-${scan.generatorTile}`, label: '点开火电机组填煤', primary: true },
-          { kind: 'tool', tool: Kind.Pole, label: '选用配电杆' },
+          { kind: 'action', id: 'tool-wire', label: '开始拉线 (F)', primary: true },
+          { kind: 'tool', tool: Kind.Pole, label: '选用配电杆 (4口)' },
         ]
       : [
-          { kind: 'tool', tool: Kind.Pole, label: '选用配电杆', primary: true },
+          { kind: 'action', id: `focus-tile-${scan.generatorTile}`, label: '点开火电机组填煤', primary: true },
         ];
 
   const smelterDetail = !scan.hasSmelter
-    ? '在铁矿机右侧、配电杆蓝圈内放下「冶炼炉」，把铁矿自动炼成铁板（手搓仅用来应急补料）。'
-    : '点一下刚放好的冶炼炉，在面板里选择「冶炼铁板」配方即可开始自动加工。';
+    ? '在铁矿机右侧放下「冶炼炉」，并用「连线 (F)」将其直连到配电杆或火电机组（手搓仅作应急）。'
+    : !smelterWired
+      ? '冶炼炉尚未接电！按 F 点选配电杆/火电机组再点冶炼炉，在曼哈顿菱形范围内直接连线通电。'
+      : '点一下冶炼炉，在右侧面板选择「冶炼铁板」配方即可开始自动加工。';
 
   const smelterActions: OnboardingAction[] = !scan.hasSmelter
     ? [{ kind: 'tool', tool: Kind.Smelter, label: '选用冶炼炉', primary: true }]
-    : [{ kind: 'action', id: `focus-tile-${scan.smelterTile}`, label: '点开冶炼炉选配方', primary: true }];
+    : !smelterWired
+      ? [{ kind: 'action', id: `wire-from-${scan.smelterTile}`, label: '给冶炼炉拉线', primary: true }]
+      : [{ kind: 'action', id: `focus-tile-${scan.smelterTile}`, label: '点开冶炼炉选配方', primary: true }];
 
   const steps: OnboardingStep[] = [
     {
@@ -136,16 +142,16 @@ export function inspectOnboarding(data: Int32Array): OnboardingState {
     },
     {
       id: 'power',
-      title: '架火电与配电杆（加工需通电）',
+      title: '建火电并手动连线通电',
       detail: powerDetail,
-      done: hasPower && scan.hasPole,
+      done: hasPower,
       actions: powerActions,
     },
     {
       id: 'smelter',
-      title: '建冶炼炉并选择「冶炼铁板」',
+      title: '建冶炼炉、连线并选配方',
       detail: smelterDetail,
-      done: scan.hasSmelter && smelterHasRecipe,
+      done: scan.hasSmelter && smelterWired && smelterHasRecipe,
       actions: smelterActions,
     },
     {
@@ -161,7 +167,7 @@ export function inspectOnboarding(data: Int32Array): OnboardingState {
     {
       id: 'expand',
       title: '拓展铜线、框架与煤矿产线',
-      detail: '在下方铜矿架 矿机 → 冶炼炉(铜锭) → 加工台(铜线)，另分一路铁板进加工台冲压结构框架；右下煤矿也可放 0 MW 矿机供火电。',
+      detail: '在下方铜矿架 矿机 → 冶炼炉(铜锭) → 加工台(铜线)，用配电杆(4口)分线供电；右下煤矿也可放 0 MW 矿机供火电。',
       done: data[Meta.Phase] > 0,
       actions: [
         { kind: 'action', id: 'focus-ore-2', label: '定位铜矿' },

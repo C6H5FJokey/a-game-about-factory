@@ -141,6 +141,9 @@ pub extern "C" fn command(op: i32, a: i32, b: i32, c: i32, len: usize) -> i32 {
             op::REMOVE_AREA if clicked < N && (b as usize) < N => {
                 world.remove_area(clicked, b as usize)
             }
+            op::TOGGLE_WIRE if clicked < N && (b as usize) < N => {
+                world.toggle_wire(clicked, b as usize)
+            }
             _ => -1,
         }
     })
@@ -369,6 +372,11 @@ impl World {
                 i32::from(c.blocked),
             ]);
         }
+        // Manual power wires
+        out.push(self.wires.len() as i32);
+        for &(a, b) in &self.wires {
+            out.extend([a as i32, b as i32]);
+        }
         self.ground.write_save(out);
         self.blueprints.write_save(out);
         out.extend(SAVE_DATA_TAG);
@@ -516,6 +524,18 @@ impl World {
                 blocked: chunk[6] != 0,
                 offset: 0,
             };
+        }
+        rest = tail;
+        let (&wire_count, tail) = rest.split_first().ok_or(-25)?;
+        let wire_count = usize::try_from(wire_count).map_err(|_| -25)?;
+        let (wire_words, tail) = tail.split_at_checked(wire_count * 2).ok_or(-25)?;
+        for &[raw_a, raw_b] in wire_words.as_chunks::<2>().0 {
+            let a = usize::try_from(raw_a).map_err(|_| -25)?;
+            let b = usize::try_from(raw_b).map_err(|_| -25)?;
+            if a >= N || b >= N || a == b {
+                return Err(-25);
+            }
+            world.wires.push(if a < b { (a, b) } else { (b, a) });
         }
         rest = tail;
         rest = world.read_ground_save(rest).ok_or(-25)?;

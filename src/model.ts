@@ -130,7 +130,7 @@ export const enum Field {
   Energy = 9,
 }
 
-export type Tool = number | 'stamp' | 'capture' | 'remove' | 'pipette';
+export type Tool = number | 'wire' | 'stamp' | 'capture' | 'remove' | 'pipette';
 export type Part = [dx: number, dy: number, kind: number, direction: number, config: number];
 export type PreviewCell = { tile: number; kind: number; dir: number; conflict?: boolean };
 export type Command = { op: Op; a?: number; b?: number; c?: number; words?: number[] };
@@ -150,6 +150,12 @@ export function isMiner(kind: number): boolean {
 }
 export function isPowerNode(kind: number): boolean {
   return kind === Kind.Pole || kind === Kind.Substation;
+}
+export function wirePortsOf(kind: number): number {
+  return content.machines[kind]?.wirePorts ?? 0;
+}
+export function wireSpanOf(kind: number): number {
+  return content.machines[kind]?.wireSpan ?? 0;
 }
 
 export type MapLimits = {

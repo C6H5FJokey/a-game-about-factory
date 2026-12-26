@@ -23,7 +23,7 @@
     "Device": ["tile", "identity", "ore", "demand", "used", "generated", "charged", "discharged", "modules", "slots"],
     "Slot": ["item", "role", "count", "stack", "permissions"],
     "Warehouse": ["tile", "item", "count"],
-    "Design": ["kind", "unlockPhase", "demand", "generation", "batteryPower", "batteryCapacity", "powerRadius", "wireSpan", "minerRate", "moduleSlots", "materials"],
+    "Design": ["kind", "unlockPhase", "demand", "generation", "batteryPower", "batteryCapacity", "wirePorts", "wireSpan", "minerRate", "moduleSlots", "materials"],
     "DesignBelt": ["tier", "lanes", "rate", "laneCapacity"],
     "Port": ["input", "output"],
     "Material": ["item", "count"],
@@ -58,6 +58,7 @@
     "DeleteBlueprint": 21,
     "QuickFill": 22,
     "QuickTake": 23,
-    "RemoveArea": 24
+    "RemoveArea": 24,
+    "ToggleWire": 25
   }
 }

@@ -1,6 +1,6 @@
-import { Field, Kind, STEP, at, cell, isTransport, xy } from './model';
+import { Field, Kind, STEP, Terrain, W, H, at, cell, isTransport, wirePortsOf, wireSpanOf, xy } from './model';
 import { FootprintRecord, content } from './generated-content';
-import { transportPorts } from './sim-data';
+import { hasWireBetween, transportPorts, wireDegree } from './sim-data';
 import { snapshotLayout } from './world-view';
 
 type FootprintIndex = {
@@ -95,6 +95,76 @@ export function machineMasks(data: Int32Array, tile: number): number {
 
 export function machinePortTiles(data: Int32Array) {
   return footprintIndex(data).ports;
+}
+
+export function footprintManhattan(
+  a: number, kindA: number, dirA: number,
+  b: number, kindB: number, dirB: number,
+): number {
+  const [ax0, ay0] = xy(a), [aw, ah] = machineSize(kindA, dirA);
+  const ax1 = ax0 + aw - 1, ay1 = ay0 + ah - 1;
+  const [bx0, by0] = xy(b), [bw, bh] = machineSize(kindB, dirB);
+  const bx1 = bx0 + bw - 1, by1 = by0 + bh - 1;
+  const dx = ax1 < bx0 ? bx0 - ax1 : bx1 < ax0 ? ax0 - bx1 : 0;
+  const dy = ay1 < by0 ? by0 - ay1 : by1 < ay0 ? ay0 - by1 : 0;
+  return dx + dy;
+}
+
+export function wireCrossesChasm(
+  data: Int32Array,
+  a: number, kindA: number, dirA: number,
+  b: number, kindB: number, dirB: number,
+): boolean {
+  const [ax, ay] = xy(a), [aw, ah] = machineSize(kindA, dirA);
+  const [bx, by] = xy(b), [bw, bh] = machineSize(kindB, dirB);
+  const a0 = ax * 2 + aw, a1 = ay * 2 + ah;
+  const b0 = bx * 2 + bw, b1 = by * 2 + bh;
+  const steps = Math.max(Math.abs(b0 - a0), Math.abs(b1 - a1), 1);
+  for (let s = 1; s < steps; s++) {
+    const x2 = a0 + Math.trunc(((b0 - a0) * s) / steps);
+    const y2 = a1 + Math.trunc(((b1 - a1) * s) / steps);
+    const tx = Math.trunc(x2 / 2), ty = Math.trunc(y2 / 2);
+    if (tx >= 0 && tx < W && ty >= 0 && ty < H && cell(data, ty * W + tx, Field.Terrain) === Terrain.Chasm) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export type WireCheck = {
+  status: 'connect' | 'disconnect' | 'invalid';
+  reason?: string;
+  dist: number;
+  maxSpan: number;
+};
+
+export function evaluateWire(data: Int32Array, a: number, b: number): WireCheck {
+  if (a < 0 || b < 0 || a === b) return { status: 'invalid', reason: '请选择另一座电力设施', dist: 0, maxSpan: 0 };
+  const ka = cell(data, a, Field.Kind), kb = cell(data, b, Field.Kind);
+  const da = cell(data, a, Field.Direction), db = cell(data, b, Field.Direction);
+  const pa = wirePortsOf(ka), pb = wirePortsOf(kb);
+  const maxSpan = Math.max(wireSpanOf(ka), wireSpanOf(kb));
+  const dist = footprintManhattan(a, ka, da, b, kb, db);
+  if (hasWireBetween(data, a, b)) {
+    return { status: 'disconnect', reason: '点击断开此电线', dist, maxSpan };
+  }
+  if (pa === 0 || pb === 0) {
+    return { status: 'invalid', reason: '该设施无需接入电网', dist, maxSpan };
+  }
+  if (dist > maxSpan) {
+    return { status: 'invalid', reason: `超出曼哈顿距离 (${dist}/${maxSpan} 格)`, dist, maxSpan };
+  }
+  if (wireCrossesChasm(data, a, ka, da, b, kb, db)) {
+    return { status: 'invalid', reason: '电线无法跨越极夜裂谷', dist, maxSpan };
+  }
+  const degA = wireDegree(data, a), degB = wireDegree(data, b);
+  if (degA >= pa) {
+    return { status: 'invalid', reason: `起点接线口已满 (${degA}/${pa})`, dist, maxSpan };
+  }
+  if (degB >= pb) {
+    return { status: 'invalid', reason: `目标接线口已满 (${degB}/${pb})`, dist, maxSpan };
+  }
+  return { status: 'connect', dist, maxSpan };
 }
 
 export function transportLinks(data: Int32Array, tile: number, kind: number, dir: number): number {

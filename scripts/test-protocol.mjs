@@ -14,7 +14,7 @@ try {
     await server.ssrLoadModule('/src/sim-data.ts');
 
   const { protocol } = loadContent();
-  assert.deepEqual([SNAPSHOT_HEADER_WORDS, SNAPSHOT_CELL_WORDS, WORLD_WIDTH, WORLD_HEIGHT, SAVE_VERSION], [90, 10, 128, 84, 20]);
+  assert.deepEqual([SNAPSHOT_HEADER_WORDS, SNAPSHOT_CELL_WORDS, WORLD_WIDTH, WORLD_HEIGHT, SAVE_VERSION], [90, 10, 128, 84, 21]);
   for (const [name, code] of Object.entries(protocol.commands)) assert.equal(Op[name], code);
 
   // Build synthetic 1x1 layout (4 header words + 5 layout cell words + 1 footprint + 1 wire link)
