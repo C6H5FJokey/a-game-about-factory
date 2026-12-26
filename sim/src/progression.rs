@@ -1,15 +1,8 @@
-use crate::campaign::Stage;
 use crate::catalog::*;
 use crate::inventory::{item_room, used_slots};
 use crate::world::World;
 
-#[derive(Clone, Copy, Default)]
-pub struct Progression {
-    pub tier: u8,
-    pub legacy_full_bounds: bool,
-    pub regional_map: bool,
-}
-
+#[derive(Clone, Copy)]
 pub struct Limits {
     pub slots: u32,
     pub speed: u32,
@@ -17,83 +10,167 @@ pub struct Limits {
     pub max_zoom: u32,
 }
 
-pub struct DevelopmentStage {
-    pub minimum_stage: u8,
-    pub requirements: &'static [(u8, u32)],
-    pub unlocks: &'static [u8],
+pub struct PhaseSpec {
+    pub deliveries: &'static [(u8, u32)],
+    pub orbital_goal: u8, // 0=none, 1=first-light, 2=outer-cities, 3=three-rounds
+    pub upgrade_stacks: bool,
+    pub unlock_regions: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Progression {
+    pub phase: u8, // 0..=4 (4 = Victory / Sandbox)
+    pub delivered: [u32; 4],
+    pub regions_mask: u8, // bit 0 = Dawnport, bit 1 = East Valley, bit 2 = West Highland
+    pub upgraded_stacks: bool,
+}
+
+impl Default for Progression {
+    fn default() -> Self {
+        Self {
+            phase: 0,
+            delivered: [0; 4],
+            regions_mask: 1, // Dawnport Basin open at start
+            upgraded_stacks: false,
+        }
+    }
 }
 
 impl Progression {
     pub fn limits(&self) -> &'static Limits {
-        &DEVELOPMENT_LIMITS[self.tier as usize]
+        &PHASE_LIMITS[(self.phase as usize).min(PHASE_LIMITS.len() - 1)]
     }
 
     pub fn stack_limits(&self) -> &'static [u32; ITEMS] {
-        &STACK_LIMITS[self.tier as usize]
+        &STACK_LIMITS[usize::from(self.upgraded_stacks)]
     }
 
     pub fn stack_limit(&self, item: u8) -> u32 {
         self.stack_limits()[item as usize]
     }
 
-    pub fn bounds(&self, stage: Stage) -> [usize; 4] {
-        if self.regional_map {
-            return if stage < Stage::Handwork {
-                [13, 10, 26, 23]
-            } else {
-                [0, 0, W, H]
-            };
-        }
-        if self.tier > 0 || self.legacy_full_bounds {
-            [0, 0, W, H]
-        } else {
-            [2, 2, W - 2, H - 1]
-        }
+    pub fn current_phase_spec(&self) -> Option<&'static PhaseSpec> {
+        PHASES.get(self.phase as usize)
     }
-}
-
-pub fn accepts_module(kind: u8) -> bool {
-    PROCESSING[kind as usize]
-}
-
-pub fn cycle_ticks(base: u32, installed: u32) -> u32 {
-    if installed == 0 {
-        base
-    } else {
-        (base * 2).div_ceil(3)
-    }
-}
-
-pub fn contains_tile([left, top, right, bottom]: [usize; 4], tile: usize) -> bool {
-    (left..right).contains(&(tile % W)) && (top..bottom).contains(&(tile / W))
 }
 
 impl World {
-    pub fn submit_development(&mut self, tile: usize, tier: i32) -> i32 {
-        if tier != 1
-            || self.progression.tier != 0
-            || (self.stage as u8) < DEVELOPMENT_STAGE.minimum_stage
-            || self.cells[tile].kind != DEVELOPMENT_HUB
-        {
-            return -6;
+    pub fn unlocked(&self, kind: u8) -> bool {
+        if kind == EMPTY || kind > MAX_KIND || kind == HUB {
+            return false;
         }
-        if !self.spend(DEVELOPMENT_STAGE.requirements, 1) {
-            return -4;
-        }
-        self.progression.tier = 1;
-        let stacks = self.progression.stack_limits();
-        for &tile in &self.machines {
-            let cell = &mut self.cells[tile];
-            if matches!(cell.kind, DEPOT | FREIGHT_YARD) {
-                cell.used_storage_slots = used_slots(&cell.inv, stacks);
-            }
-        }
-        self.view_revision = self.view_revision.wrapping_add(1);
-        1
+        self.progression.phase >= UNLOCK_PHASE[kind as usize]
     }
 
-    pub fn map_contains(&self, tile: usize) -> bool {
-        contains_tile(self.progression.bounds(self.stage), tile)
+    pub fn blueprints_unlocked(&self) -> bool {
+        self.progression.phase >= 2
+    }
+
+    pub fn hub_needs(&self, item: u8) -> u32 {
+        let Some(spec) = self.progression.current_phase_spec() else {
+            return 0;
+        };
+        for (i, &(req_item, req_amount)) in spec.deliveries.iter().enumerate() {
+            if req_item == item {
+                return req_amount.saturating_sub(self.progression.delivered[i]);
+            }
+        }
+        0
+    }
+
+    /// Credit items delivered into the central Hub (either via belt intake or manual deposit).
+    pub fn credit_hub_delivery(&mut self, item: u8, amount: u32) -> u32 {
+        let Some(spec) = self.progression.current_phase_spec() else {
+            return 0;
+        };
+        for (i, &(req_item, req_amount)) in spec.deliveries.iter().enumerate() {
+            if req_item == item {
+                let need = req_amount.saturating_sub(self.progression.delivered[i]);
+                let taken = amount.min(need);
+                if taken > 0 {
+                    self.progression.delivered[i] += taken;
+                    self.check_phase_advance();
+                }
+                return taken;
+            }
+        }
+        0
+    }
+
+    /// Manual submit from backpack: item == 0 submits all needed items; otherwise submits up to count of item.
+    pub fn submit_hub(&mut self, item: i32, count: i32) -> i32 {
+        let Some(spec) = self.progression.current_phase_spec() else {
+            return -6;
+        };
+        let mut total_submitted = 0u32;
+        if item == 0 {
+            let pairs: Vec<(u8, u32)> = spec.deliveries.to_vec();
+            for (i, (req_item, req_amount)) in pairs.into_iter().enumerate() {
+                let need = req_amount.saturating_sub(self.progression.delivered[i]);
+                let avail = self.stock[req_item as usize];
+                let take = need.min(avail);
+                if take > 0 {
+                    self.stock[req_item as usize] -= take;
+                    self.progression.delivered[i] += take;
+                    total_submitted += take;
+                }
+            }
+        } else if (1..ITEMS as i32).contains(&item) && count > 0 {
+            let item = item as u8;
+            let need = self.hub_needs(item);
+            let take = (count as u32).min(need).min(self.stock[item as usize]);
+            if take > 0 {
+                self.stock[item as usize] -= take;
+                self.credit_hub_delivery(item, take);
+                total_submitted = take;
+            }
+        } else {
+            return -1;
+        }
+        if total_submitted == 0 {
+            return -9;
+        }
+        self.check_phase_advance();
+        total_submitted as i32
+    }
+
+    pub fn check_phase_advance(&mut self) {
+        while let Some(spec) = self.progression.current_phase_spec() {
+            let deliveries_done = spec
+                .deliveries
+                .iter()
+                .enumerate()
+                .all(|(i, &(_, amount))| self.progression.delivered[i] >= amount);
+            if !deliveries_done {
+                break;
+            }
+            let orbital_done = match spec.orbital_goal {
+                0 => true,
+                1 => self.orbit.first_light,
+                2 => (self.orbit.lit & 0b110) == 0b110, // Both East Valley & West Highland lit
+                3 => self.orbit.victory,
+                _ => false,
+            };
+            if !orbital_done {
+                break;
+            }
+            self.progression.phase += 1;
+            self.progression.delivered = [0; 4];
+            if spec.unlock_regions {
+                self.progression.regions_mask = 0b111;
+            }
+            if spec.upgrade_stacks && !self.progression.upgraded_stacks {
+                self.progression.upgraded_stacks = true;
+                let stacks = self.progression.stack_limits();
+                for &tile in &self.machines {
+                    let cell = &mut self.cells[tile];
+                    if matches!(cell.kind, DEPOT | FREIGHT_YARD) {
+                        cell.used_storage_slots = used_slots(&cell.inv, stacks);
+                    }
+                }
+            }
+            self.view_revision = self.view_revision.wrapping_add(1);
+        }
     }
 
     pub fn stock_room(&self, item: u8) -> u32 {
@@ -124,68 +201,17 @@ impl World {
 
     pub fn write_progression(&self, out: &mut Vec<i32>) {
         let limits = self.progression.limits();
-        let [left, top, right, bottom] = self.progression.bounds(self.stage);
         wire::Progression {
-            tier: self.progression.tier.into(),
+            phase: self.progression.phase.into(),
             slots: limits.slots as i32,
-            regional: self.progression.regional_map as i32,
             speed: limits.speed as i32,
             min_zoom: limits.min_zoom as i32,
             max_zoom: limits.max_zoom as i32,
-            left: left as i32,
-            top: top as i32,
-            right: right as i32,
-            bottom: bottom as i32,
             used: used_slots(&self.stock, self.progression.stack_limits()).min(i32::MAX as u32)
                 as i32,
-            modules: self.stock[SPEED_MODULE as usize] as i32,
-            installed: self.machines.iter().any(|&tile| {
-                let cell = &self.cells[tile];
-                accepts_module(cell.kind) && cell.inv[SPEED_MODULE as usize] != 0
-            }) as i32,
+            upgraded_stacks: self.progression.upgraded_stacks as i32,
+            regions_mask: self.progression.regions_mask.into(),
         }
         .append(out);
-    }
-
-    pub fn write_progression_save(&self, out: &mut Vec<i32>) {
-        let installed = self.machines.iter().copied().filter(|&tile| {
-            accepts_module(self.cells[tile].kind)
-                && self.cells[tile].inv[SPEED_MODULE as usize] != 0
-        });
-        out.extend([
-            self.progression.tier.into(),
-            self.progression.legacy_full_bounds as i32,
-            self.stock[SPEED_MODULE as usize] as i32,
-            installed.clone().count() as i32,
-        ]);
-        out.extend(installed.map(|tile| tile as i32));
-    }
-
-    pub fn read_progression_save<'a>(&mut self, words: &'a [i32]) -> Option<&'a [i32]> {
-        let [tier, legacy, modules, count, rest @ ..] = words else {
-            return None;
-        };
-        if !(0..DEVELOPMENT_LIMITS.len() as i32).contains(tier)
-            || !matches!(legacy, 0 | 1)
-            || !(0..1_000_000_000).contains(modules)
-            || !(0..=N as i32).contains(count)
-        {
-            return None;
-        }
-        self.progression.tier = *tier as u8;
-        self.progression.legacy_full_bounds = *legacy == 1;
-        self.stock[SPEED_MODULE as usize] = *modules as u32;
-        let mut previous = -1;
-        for &tile in rest.get(..*count as usize)? {
-            if tile <= previous
-                || tile >= N as i32
-                || !accepts_module(self.cells[tile as usize].kind)
-            {
-                return None;
-            }
-            self.cells[tile as usize].inv[SPEED_MODULE as usize] = 1;
-            previous = tile;
-        }
-        Some(&rest[*count as usize..])
     }
 }

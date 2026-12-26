@@ -1,219 +1,318 @@
-import { Field, HEADER, H, Kind, STRIDE, W, cell, held, transportStart, type Part } from './model';
+import { held, type Part } from './model';
 import {
-  BlueprintInfoRecord as BlueprintInfo, BlueprintRecord, CargoRecord, DesignRecord as Design,
-  DesignBeltRecord as DesignBelt, DeviceRecord, LibraryRecord, MaterialRecord, PartRecord, PortRecord,
-  SlotRecord, ViewSection, WarehouseRecord,
+  ArrivalRecord, BlueprintInfoRecord, BlueprintRecord, CargoRecord, DesignBeltRecord, DesignRecord,
+  DeviceRecord, GridRecord, LibraryRecord, MaterialRecord, PartRecord, PortRecord, SlotRecord,
+  ViewSection, WarehouseRecord, WireLinkRecord,
 } from './generated-content';
-import { finishViewDecode, startViewDecode, viewSection } from './world-view';
-import { advanceRecords } from './wire-read';
+import { checkRows } from './wire-read';
+import { snapshotLayout, viewSection } from './world-view';
 
-export type Material = { item:number; count:number };
-export type SlotData = { item:number; role:'input'|'output'|'module'; count:number; stack:number; room:boolean; canPut:boolean; canTake:boolean };
-type Device = { identity:number; grade:number; ore:number; demand:number; used:number; generated:number; charged:number; discharged:number; slots:SlotData[] };
-
-const devices = new WeakMap<Int32Array, Map<number,number|Device>>();
-
-function deviceIndex(data:Int32Array) {
-  let index=devices.get(data);
-  if (!index) {
-    const started=startViewDecode();
-    index=new Map();
-    const view=viewSection(data,ViewSection.Devices);
-    const end=view?.[1] ?? data.length-1;
-    const start=view?.[0] ?? data[end];
-    if (start>=0 && start<=end && (view || start>=HEADER+W*H*STRIDE+4)) {
-      for (let row=start;row<end;) {
-        const slots=advanceRecords('Devices',row,end,1,DeviceRecord.words);
-        const next=advanceRecords('Devices.Slots',slots,end,data[row+DeviceRecord.slots],SlotRecord.words);
-        index.set(data[row+DeviceRecord.tile],row);
-        row=next;
-      }
-    }
-    devices.set(data,index);
-    finishViewDecode('device-index',started);
-  }
-  return index;
-}
-
-export function deviceAt(data:Int32Array,tile:number) {
-  const index=deviceIndex(data);
-  const record=index.get(tile);
-  if (typeof record!=='number') return record;
-  const count=data[record+DeviceRecord.slots];
-  const slots:SlotData[]=[];
-  for (let j=0,i=record+DeviceRecord.words;j<count;j++,i+=SlotRecord.words) {
-    const role=data[i+SlotRecord.role], permissions=data[i+SlotRecord.permissions];
-    slots.push({item:data[i+SlotRecord.item],role:role===3?'module':role===1?'input':'output',
-      count:data[i+SlotRecord.count],stack:data[i+SlotRecord.stack],
-      room:Boolean(permissions&4),canPut:Boolean(permissions&1),canTake:Boolean(permissions&2)});
-  }
-  const device={
-    identity:data[record+DeviceRecord.identity],grade:data[record+DeviceRecord.grade],ore:data[record+DeviceRecord.ore],
-    demand:data[record+DeviceRecord.demand],used:data[record+DeviceRecord.used],generated:data[record+DeviceRecord.generated],
-    charged:data[record+DeviceRecord.charged],discharged:data[record+DeviceRecord.discharged],slots,
-  };
-  index.set(tile,device);
-  return device;
-}
-
-type Warehouse = {tile:number; stock:Map<number,number>};
-const warehouseContents = new WeakMap<Int32Array,Warehouse[]>();
-
-function warehouses(data:Int32Array) {
-  let result=warehouseContents.get(data);
-  if (!result) {
-    const started=startViewDecode();
-    result=[];
-    const view=viewSection(data,ViewSection.Warehouses);
-    if (view) {
-      let warehouse:Warehouse | undefined;
-      for (let row=view[0];row<view[1];row+=WarehouseRecord.words) {
-        const tile=data[row+WarehouseRecord.tile];
-        if (warehouse?.tile!==tile) {
-          warehouse={tile,stock:new Map()};
-          result.push(warehouse);
-        }
-        warehouse.stock.set(data[row+WarehouseRecord.item],data[row+WarehouseRecord.count]);
-      }
-    } else {
-      for (const tile of deviceIndex(data).keys()) {
-        if (cell(data,tile,Field.Kind)!==Kind.Depot) continue;
-        const stock=new Map(deviceAt(data,tile)?.slots.filter(slot=>slot.count>0).map(slot=>[slot.item,slot.count]));
-        if (stock.size) result.push({tile,stock});
-      }
-    }
-    warehouseContents.set(data,result);
-    finishViewDecode('warehouse-stock',started);
-  }
-  return result;
-}
-
-export function constructionAvailable(data:Int32Array,item:number) {
-  return warehouses(data).reduce((total,warehouse)=>total+(warehouse.stock.get(item) ?? 0),held(data,item));
-}
-
-export function constructionInventoryKey(data:Int32Array,materials:readonly Material[]) {
-  const shortages=materials.filter(({item,count})=>held(data,item)<count);
-  if (!shortages.length) return '';
-  const counts=materials.map(({item})=>held(data,item)).join(',');
-  const sources=warehouses(data).flatMap(({tile,stock})=>{
-    const relevant=shortages.map(({item})=>stock.get(item) ?? 0);
-    return relevant.some(Boolean)?[`${tile}:${relevant.join(',')}`]:[];
-  });
-  return counts+'|'+sources.join('|');
-}
-
-type DirectoryEntry = {
-  kind:number; minimum:number; grade:number; ores:number; demand:number; generation:number;
-  batteryPower:number; batteryCapacity:number; output:number; amount:number; ticks:number; span:number;
-  materials:Material[];
-  beltTier:number; lanes:number; interval:number; laneCapacity:number;
-  ports:[number,number][];
+export type Material = { item: number; count: number };
+export type Design = {
+  kind: number;
+  unlockPhase: number;
+  demand: number;
+  generation: number;
+  batteryPower: number;
+  batteryCapacity: number;
+  powerRadius: number;
+  wireSpan: number;
+  minerRate: number;
+  moduleSlots: number;
+  materials: Material[];
+  beltTier: number;
+  lanes: number;
+  rate: number;
+  laneCapacity: number;
+  ports: { incoming: number; outgoing: number }[];
 };
-const directory=new Map<number,DirectoryEntry>();
 
-export function readDirectory(buffer:ArrayBuffer) {
-  directory.clear();
-  const data=new Int32Array(buffer);
-  for (let row=0;row<data.length;) {
-    const materialStart=advanceRecords('Directory',row,data.length,1,Design.words);
-    const belt=advanceRecords('Directory.Materials',materialStart,data.length,data[row+Design.materials],MaterialRecord.words);
-    const ports=advanceRecords('Directory.Belt',belt,data.length,1,DesignBelt.words);
-    const next=advanceRecords('Directory.Ports',ports,data.length,2,PortRecord.words);
-    const materials:Material[]=[];
-    for (let i=materialStart;i<belt;i+=MaterialRecord.words) materials.push({item:data[i+MaterialRecord.item],count:data[i+MaterialRecord.count]});
-    const kind=data[row+Design.kind];
-    directory.set(kind,{
-      kind,minimum:data[row+Design.minimum],grade:data[row+Design.grade],ores:data[row+Design.ores],
-      demand:data[row+Design.demand],generation:data[row+Design.generation],
-      batteryPower:data[row+Design.batteryPower],batteryCapacity:data[row+Design.batteryCapacity],
-      output:data[row+Design.output],amount:data[row+Design.amount],ticks:data[row+Design.ticks],span:data[row+Design.span],
-      materials,beltTier:data[belt+DesignBelt.tier],lanes:data[belt+DesignBelt.lanes],
-      interval:data[belt+DesignBelt.interval],laneCapacity:data[belt+DesignBelt.laneCapacity],
-      ports:[[data[ports+PortRecord.input],data[ports+PortRecord.output]],
-        [data[ports+PortRecord.words+PortRecord.input],data[ports+PortRecord.words+PortRecord.output]]],
-    });
-    row=next;
-  }
-}
+export type Blueprint = {
+  id: number;
+  version: number;
+  name: string;
+  width: number;
+  height: number;
+  devices: number;
+  material: Material;
+  parts: Part[];
+};
 
-export function design(kind:number) { return directory.get(kind); }
+export type SlotData = {
+  item: number;
+  role: 'input' | 'output' | 'module';
+  count: number;
+  stack: number;
+  canPut: boolean;
+  canTake: boolean;
+  room: boolean;
+};
 
-export function transportPorts(kind:number,dir:number,lane:number) {
-  const [input,output]=design(kind)?.ports[lane] ?? [0,0];
-  const rotate=(mask:number)=>((mask<<dir)|(mask>>(4-dir)))&15;
-  return {incoming:rotate(input),outgoing:rotate(output)};
-}
+export type DeviceData = {
+  tile: number;
+  identity: number;
+  ore: number;
+  demand: number;
+  used: number;
+  generated: number;
+  charged: number;
+  discharged: number;
+  modules: number;
+  slots: SlotData[];
+};
 
-const projections=new WeakMap<Int32Array,{cargo:Map<number,number>;arrivals:Int32Array}>();
-export type CargoTrack = { location:number; id:number; item:number; identity:number; from:number; since:number; until:number; blocked:boolean };
+export type CargoTrack = {
+  location: number;
+  id: number;
+  item: number;
+  identity: number;
+  from: number;
+  since: number;
+  until: number;
+  blocked: boolean;
+};
 
-export function layoutRevision(data:Int32Array) { return data[transportStart(data)] ?? 0; }
+export type GridStats = {
+  id: number;
+  generation: number;
+  demand: number;
+  discharge: number;
+  stored: number;
+  capacity: number;
+};
 
-function transportProjection(data:Int32Array) {
-  const cached=projections.get(data);
-  if (cached) return cached;
-  const started=startViewDecode();
-  const cargo=new Map<number,number>();
-  const start=transportStart(data), end=viewSection(data,ViewSection.Transport)?.[1] ?? data[data.length-1]-1;
-  // Visual arrivals follow the real cargo records with a negative source tag.
-  let i=start>=0?start+1:end;
-  for (;i<end && data[i+CargoRecord.location]>=0;i+=CargoRecord.words) cargo.set(data[i+CargoRecord.location],i);
-  const projection={cargo,arrivals:data.subarray(i,end)};
-  projections.set(data,projection);
-  finishViewDecode('cargo-index',started);
-  return projection;
-}
+export type WireLinkData = {
+  fromTile: number;
+  toTile: number;
+  grid: number;
+};
 
-export function cargoIndex(data:Int32Array) { return transportProjection(data).cargo; }
-export function beltArrivalData(data:Int32Array) { return transportProjection(data).arrivals; }
+const designs = new Map<number, Design>();
+const deviceCache = new WeakMap<Int32Array, Map<number, DeviceData>>();
+const cargoCache = new WeakMap<Int32Array, { index: Map<number, number>; arrivals: Int32Array }>();
+const warehouseCache = new WeakMap<Int32Array, Map<number, number>>();
 
-export function cargoAt(data:Int32Array,tile:number,lane:number):CargoTrack | undefined {
-  const index=cargoIndex(data).get(tile*2+lane);
-  if (index===undefined) return undefined;
-  return {location:data[index+CargoRecord.location],id:data[index+CargoRecord.id],item:data[index+CargoRecord.item],
-    identity:data[index+CargoRecord.identity],from:data[index+CargoRecord.from],since:data[index+CargoRecord.since],
-    until:data[index+CargoRecord.until],blocked:data[index+CargoRecord.blocked]===1};
-}
-
-export function drillVariant(data:Int32Array,tile:number,kind:number) {
-  const ore=cell(data,tile,Field.Ore);
-  const layout=design(kind);
-  if (!layout || !(layout.ores & (1<<ore))) return undefined;
-  for (const entry of directory.values()) if (entry.grade===layout.grade && entry.output===ore) return entry;
-  return undefined;
-}
-
-export type Blueprint = { id:number; version:number; name:string; width:number; height:number; devices:number; material:Material; parts:Part[] };
-const decoder=new TextDecoder();
-
-export function readBlueprints(buffer:ArrayBuffer) {
-  const data=new Int32Array(buffer);
-  const rows:Blueprint[]=[];
-  let i=advanceRecords('Blueprints',0,data.length,1,LibraryRecord.words);
-  const entries=data[LibraryRecord.entries];
-  advanceRecords('Blueprints.Entries',i,data.length,entries,BlueprintInfo.words+BlueprintRecord.words);
-  for (let n=0;n<entries;n++) {
-    const info=i;
-    const header=advanceRecords('Blueprints.Info',info,data.length,1,BlueprintInfo.words);
-    const nameStart=advanceRecords('Blueprints.Header',header,data.length,1,BlueprintRecord.words);
-    const partsStart=advanceRecords('Blueprints.Name',nameStart,data.length,data[header+BlueprintRecord.nameBytes],1);
-    const next=advanceRecords('Blueprints.Parts',partsStart,data.length,data[header+BlueprintRecord.parts],PartRecord.words);
-    const name=decoder.decode(Uint8Array.from(data.subarray(nameStart,partsStart)));
-    const parts:Part[]=[];
-    for (let p=partsStart;p<next;p+=PartRecord.words) {
-      parts.push([data[p+PartRecord.x],data[p+PartRecord.y],data[p+PartRecord.kind],
-        data[p+PartRecord.direction],data[p+PartRecord.wire],data[p+PartRecord.config]]);
+export function readDirectory(buffer: ArrayBuffer) {
+  const words = new Int32Array(buffer);
+  designs.clear();
+  for (let i = 0; i < words.length;) {
+    const kind = words[i + DesignRecord.kind];
+    const unlockPhase = words[i + DesignRecord.unlockPhase];
+    const demand = words[i + DesignRecord.demand];
+    const generation = words[i + DesignRecord.generation];
+    const batteryPower = words[i + DesignRecord.batteryPower];
+    const batteryCapacity = words[i + DesignRecord.batteryCapacity];
+    const powerRadius = words[i + DesignRecord.powerRadius];
+    const wireSpan = words[i + DesignRecord.wireSpan];
+    const minerRate = words[i + DesignRecord.minerRate];
+    const moduleSlots = words[i + DesignRecord.moduleSlots];
+    const materialCount = words[i + DesignRecord.materials];
+    i += DesignRecord.words;
+    const materials: Material[] = [];
+    for (let n = 0; n < materialCount; n++, i += MaterialRecord.words) {
+      materials.push({ item: words[i + MaterialRecord.item], count: words[i + MaterialRecord.count] });
     }
-    rows.push({id:data[header+BlueprintRecord.id],version:data[header+BlueprintRecord.version],name,
-      width:data[info+BlueprintInfo.width],height:data[info+BlueprintInfo.height],devices:data[info+BlueprintInfo.devices],
-      material:{item:data[info+BlueprintInfo.item],count:data[info+BlueprintInfo.count]},parts});
-    i=next;
+    const beltTier = words[i + DesignBeltRecord.tier];
+    const lanes = words[i + DesignBeltRecord.lanes];
+    const rate = words[i + DesignBeltRecord.rate];
+    const laneCapacity = words[i + DesignBeltRecord.laneCapacity];
+    i += DesignBeltRecord.words;
+    const ports: { incoming: number; outgoing: number }[] = [];
+    for (let lane = 0; lane < 2; lane++, i += PortRecord.words) {
+      ports.push({ incoming: words[i + PortRecord.input], outgoing: words[i + PortRecord.output] });
+    }
+    designs.set(kind, {
+      kind, unlockPhase, demand, generation, batteryPower, batteryCapacity,
+      powerRadius, wireSpan, minerRate, moduleSlots, materials,
+      beltTier, lanes, rate, laneCapacity, ports,
+    });
   }
-  if (i!==data.length) throw new RangeError(`Invalid Blueprints tail at word ${i}`);
-  return rows;
 }
 
-export function preparedMaterials(kind:number, packed:boolean) {
-  return kind===Kind.SimpleMiner && packed ? [] : design(kind)?.materials ?? [];
+export function design(kind: number) { return designs.get(kind); }
+
+export function transportPorts(kind: number, dir: number, lane = 0) {
+  const base = designs.get(kind)?.ports[lane];
+  const rotate = (mask: number) => ((mask << dir) | (mask >> (4 - dir))) & 15;
+  return base ? { incoming: rotate(base.incoming), outgoing: rotate(base.outgoing) } : { incoming: 0, outgoing: 0 };
+}
+
+export function readBlueprints(buffer: ArrayBuffer): Blueprint[] {
+  const words = new Int32Array(buffer);
+  const decoder = new TextDecoder();
+  const count = words[LibraryRecord.entries] ?? 0;
+  const list: Blueprint[] = [];
+  let i = LibraryRecord.words;
+  for (let n = 0; n < count && i < words.length; n++) {
+    const id = words[i + BlueprintRecord.id];
+    const version = words[i + BlueprintRecord.version];
+    const nameBytes = words[i + BlueprintRecord.nameBytes];
+    const partCount = words[i + BlueprintRecord.parts];
+    i += BlueprintRecord.words;
+    const width = words[i + BlueprintInfoRecord.width];
+    const height = words[i + BlueprintInfoRecord.height];
+    const devices = words[i + BlueprintInfoRecord.devices];
+    const material = { item: words[i + BlueprintInfoRecord.item], count: words[i + BlueprintInfoRecord.count] };
+    i += BlueprintInfoRecord.words;
+    const name = decoder.decode(Uint8Array.from(words.subarray(i, i + nameBytes)));
+    i += nameBytes;
+    const parts: Part[] = [];
+    for (let p = 0; p < partCount; p++, i += PartRecord.words) {
+      parts.push([
+        words[i + PartRecord.x],
+        words[i + PartRecord.y],
+        words[i + PartRecord.kind],
+        words[i + PartRecord.direction],
+        words[i + PartRecord.config],
+      ]);
+    }
+    list.push({ id, version, name, width, height, devices, material, parts });
+  }
+  return list;
+}
+
+export function layoutRevision(data: Int32Array) {
+  const sec = viewSection(data, ViewSection.Transport);
+  return sec ? data[sec[0]] : 0;
+}
+
+function transportData(data: Int32Array) {
+  let cached = cargoCache.get(data);
+  if (cached) return cached;
+  const index = new Map<number, number>();
+  const sec = viewSection(data, ViewSection.Transport);
+  if (!sec) {
+    cached = { index, arrivals: new Int32Array(0) };
+    cargoCache.set(data, cached);
+    return cached;
+  }
+  let arrivalStart = sec[1];
+  for (let row = sec[0] + 1; row < sec[1]; row += CargoRecord.words) {
+    if (data[row + CargoRecord.location] < 0) {
+      arrivalStart = row;
+      break;
+    }
+    index.set(data[row + CargoRecord.location], row);
+  }
+  cached = { index, arrivals: data.subarray(arrivalStart, sec[1]) };
+  cargoCache.set(data, cached);
+  return cached;
+}
+
+export function cargoIndex(data: Int32Array) { return transportData(data).index; }
+export function beltArrivalData(data: Int32Array) { return transportData(data).arrivals; }
+
+export function cargoAt(data: Int32Array, tile: number, lane: number): CargoTrack | undefined {
+  const row = cargoIndex(data).get(tile * 2 + lane);
+  if (row === undefined) return undefined;
+  return {
+    location: data[row + CargoRecord.location],
+    id: data[row + CargoRecord.id],
+    item: data[row + CargoRecord.item],
+    identity: data[row + CargoRecord.identity],
+    from: data[row + CargoRecord.from],
+    since: data[row + CargoRecord.since],
+    until: data[row + CargoRecord.until],
+    blocked: Boolean(data[row + CargoRecord.blocked]),
+  };
+}
+
+export function deviceAt(data: Int32Array, tile: number): DeviceData | undefined {
+  let map = deviceCache.get(data);
+  if (!map) {
+    map = new Map();
+    const sec = viewSection(data, ViewSection.Devices);
+    if (sec) {
+      for (let i = sec[0]; i < sec[1];) {
+        const dTile = data[i + DeviceRecord.tile];
+        const identity = data[i + DeviceRecord.identity];
+        const ore = data[i + DeviceRecord.ore];
+        const demand = data[i + DeviceRecord.demand];
+        const used = data[i + DeviceRecord.used];
+        const generated = data[i + DeviceRecord.generated];
+        const charged = data[i + DeviceRecord.charged];
+        const discharged = data[i + DeviceRecord.discharged];
+        const modules = data[i + DeviceRecord.modules];
+        const count = data[i + DeviceRecord.slots];
+        i += DeviceRecord.words;
+        const slots: SlotData[] = [];
+        for (let s = 0; s < count; s++, i += SlotRecord.words) {
+          const item = data[i + SlotRecord.item];
+          const rCode = data[i + SlotRecord.role];
+          const cnt = data[i + SlotRecord.count];
+          const stack = data[i + SlotRecord.stack];
+          const perm = data[i + SlotRecord.permissions];
+          slots.push({
+            item,
+            role: rCode === 1 ? 'input' : rCode === 2 ? 'output' : 'module',
+            count: cnt,
+            stack,
+            canPut: Boolean(perm & 1),
+            canTake: Boolean(perm & 2),
+            room: Boolean(perm & 4),
+          });
+        }
+        map.set(dTile, { tile: dTile, identity, ore, demand, used, generated, charged, discharged, modules, slots });
+      }
+    }
+    deviceCache.set(data, map);
+  }
+  return map.get(tile);
+}
+
+export function warehouseTotals(data: Int32Array): Map<number, number> {
+  let totals = warehouseCache.get(data);
+  if (totals) return totals;
+  totals = new Map();
+  const sec = viewSection(data, ViewSection.Warehouses);
+  if (sec) {
+    checkRows('Warehouses', sec[0], sec[1], WarehouseRecord.words);
+    for (let i = sec[0]; i < sec[1]; i += WarehouseRecord.words) {
+      const item = data[i + WarehouseRecord.item];
+      totals.set(item, (totals.get(item) ?? 0) + data[i + WarehouseRecord.count]);
+    }
+  }
+  warehouseCache.set(data, totals);
+  return totals;
+}
+
+export function constructionAvailable(data: Int32Array, item: number): number {
+  return held(data, item) + (warehouseTotals(data).get(item) ?? 0);
+}
+
+export function gridStats(data: Int32Array, group: number): GridStats | undefined {
+  if (group <= 0) return undefined;
+  const sec = viewSection(data, ViewSection.Grids);
+  if (!sec) return undefined;
+  const idx = sec[0] + group * GridRecord.words;
+  if (idx + GridRecord.words > sec[1]) return undefined;
+  return {
+    id: group,
+    generation: data[idx + GridRecord.generation],
+    demand: data[idx + GridRecord.demand],
+    discharge: data[idx + GridRecord.discharge],
+    stored: data[idx + GridRecord.stored],
+    capacity: data[idx + GridRecord.capacity],
+  };
+}
+
+export function wireLinks(data: Int32Array): WireLinkData[] {
+  const layout = snapshotLayout(data);
+  if (!layout) return [];
+  const raw = layout.wireLinks;
+  const out: WireLinkData[] = [];
+  for (let i = 0; i < raw.length; i += WireLinkRecord.words) {
+    out.push({
+      fromTile: raw[i + WireLinkRecord.fromTile],
+      toTile: raw[i + WireLinkRecord.toTile],
+      grid: raw[i + WireLinkRecord.grid],
+    });
+  }
+  return out;
+}
+
+export function faultTiles(data: Int32Array): number[] {
+  const sec = viewSection(data, ViewSection.Faults);
+  if (!sec) return [];
+  return Array.from(data.subarray(sec[0], sec[1]));
 }

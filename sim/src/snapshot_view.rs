@@ -1,5 +1,4 @@
 use crate::belts::node;
-use crate::campaign::Stage;
 use crate::catalog::*;
 use crate::world::World;
 use crate::{write_snapshot_grids, write_snapshot_header, Runtime, HEADER, RUNTIME};
@@ -27,20 +26,17 @@ impl Scope {
             bottom: bottom.clamp(top as i32, H as i32) as usize,
             extra: Vec::new(),
         };
-        scope.extra = watched
+        let mut extras: Vec<usize> = watched
             .into_iter()
-            .filter_map(|tile| usize::try_from(tile).ok())
-            .chain(STATIONS)
-            .chain(SENDERS)
-            .chain(RECEIVERS)
-            .chain(world.machines.iter().copied().filter(|&tile| {
-                matches!(world.cells[tile].kind, KIT_PRESS | SPLICER)
-                    || (world.stage <= Stage::Collect && world.cells[tile].kind == SIMPLE_MINER)
-            }))
+            .filter_map(|t| usize::try_from(t).ok())
+            .chain([hub_tile(), station_tile(0), station_tile(1), station_tile(2)])
+            .chain(world.routes.iter().filter_map(|r| r.sender))
+            .chain(world.routes.iter().filter_map(|r| r.receiver))
             .filter(|&tile| tile < N && !scope.in_rectangle(tile))
             .collect();
-        scope.extra.sort_unstable();
-        scope.extra.dedup();
+        extras.sort_unstable();
+        extras.dedup();
+        scope.extra = extras;
         scope
     }
 
@@ -59,28 +55,33 @@ impl Scope {
 }
 
 #[no_mangle]
-pub extern "C" fn snapshot_layout(revision: i32, stage: i32, cached: i32) -> usize {
+pub extern "C" fn snapshot_layout(revision: i32, phase: i32, cached: i32) -> usize {
     RUNTIME.with(|rt| {
         let mut runtime = rt.borrow_mut();
         let Runtime { world, output, .. } = &mut *runtime;
-        if cached != 0 && revision == world.view_revision && stage == world.stage as i32 {
+        if cached != 0
+            && revision == world.view_revision
+            && phase == i32::from(world.progression.phase)
+        {
             return 0;
         }
         output.clear();
-        output.extend([world.view_revision, world.stage as i32]);
+        output.extend([world.view_revision, i32::from(world.progression.phase), 0, 0]);
         debug_assert_eq!(output.len(), view::LAYOUT_HEADER_WORDS);
         for (tile, cell) in world.cells.iter().enumerate() {
             let row: [i32; view::LAYOUT_FIELDS.len()] = [
                 cell.kind.into(),
                 cell.dir.into(),
-                cell.wire.into(),
-                world.known_ore(tile).into(),
+                terrain_at(tile).into(),
+                ore_at(tile).into(),
                 cell.group as i32,
             ];
             output.extend(row);
         }
-        world.write_machine_footprints(output);
-        output.pop();
+        let fp_count = world.write_machine_footprints(output);
+        let wl_count = world.write_wire_links(output);
+        output[2] = fp_count;
+        output[3] = wl_count;
         output.len()
     })
 }
@@ -110,8 +111,6 @@ fn append_dynamic_cell(world: &World, tile: usize, out: &mut Vec<i32>) {
         cell.progress as i32,
         cell.energy as i32,
     ]);
-    out.extend(cell.inv[1..LEGACY_MATERIAL_ITEMS].iter().map(|&n| n as i32));
-    out.push(cell.delivering_kits(world.tick).into());
     debug_assert_eq!(out.len() - start, view::DYNAMIC_FIELDS.len());
 }
 
@@ -184,7 +183,7 @@ pub extern "C" fn snapshot_view(
                     .iter()
                     .enumerate()
                     .skip(1)
-                    .filter(|(_, count)| **count > 0)
+                    .filter(|(_, c)| **c > 0)
                 {
                     wire::Warehouse {
                         tile: tile as i32,

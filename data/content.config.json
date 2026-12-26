@@ -2,12 +2,13 @@
   "dataset": "campaign",
   "datasets": {
     "campaign": {
-      "version": 1,
+      "version": 2,
       "files": {
         "items": "items.json",
         "machines": "machines.json",
         "recipes": "recipes.json",
-        "development": "development.json",
+        "progression": "progression.json",
+        "world": "world.json",
         "locales": {
           "zh-CN": "locales/zh-CN.json",
           "en": "locales/en.json"

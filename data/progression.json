@@ -1,0 +1,73 @@
+{
+  "initial": {
+    "slots": 16,
+    "speed": 2,
+    "minZoom": 8,
+    "maxZoom": 72,
+    "starterStock": [
+      { "item": "iron-plate", "amount": 44 },
+      { "item": "copper-wire", "amount": 24 },
+      { "item": "coal", "amount": 20 },
+      { "item": "iron", "amount": 16 }
+    ]
+  },
+  "phases": [
+    {
+      "id": "ignition",
+      "deliveries": [
+        { "item": "iron-plate", "amount": 120 },
+        { "item": "copper-wire", "amount": 120 },
+        { "item": "frame", "amount": 60 }
+      ],
+      "orbitalGoal": "none",
+      "limits": { "slots": 24, "speed": 2, "minZoom": 7, "maxZoom": 72 },
+      "upgradeStacks": false,
+      "unlockRegions": false,
+      "nameKey": "phases.ignition.name",
+      "descriptionKey": "phases.ignition.description",
+      "hintKey": "phases.ignition.hint",
+      "rewardKey": "phases.ignition.reward"
+    },
+    {
+      "id": "first-light",
+      "deliveries": [
+        { "item": "lens", "amount": 60 },
+        { "item": "core", "amount": 40 }
+      ],
+      "orbitalGoal": "first-light",
+      "limits": { "slots": 30, "speed": 3, "minZoom": 6, "maxZoom": 72 },
+      "upgradeStacks": false,
+      "unlockRegions": true,
+      "nameKey": "phases.first-light.name",
+      "descriptionKey": "phases.first-light.description",
+      "hintKey": "phases.first-light.hint",
+      "rewardKey": "phases.first-light.reward"
+    },
+    {
+      "id": "cross-chasm",
+      "deliveries": [
+        { "item": "kit", "amount": 80 }
+      ],
+      "orbitalGoal": "outer-cities",
+      "limits": { "slots": 36, "speed": 4, "minZoom": 5, "maxZoom": 72 },
+      "upgradeStacks": true,
+      "unlockRegions": true,
+      "nameKey": "phases.cross-chasm.name",
+      "descriptionKey": "phases.cross-chasm.description",
+      "hintKey": "phases.cross-chasm.hint",
+      "rewardKey": "phases.cross-chasm.reward"
+    },
+    {
+      "id": "daybreak",
+      "deliveries": [],
+      "orbitalGoal": "three-rounds",
+      "limits": { "slots": 48, "speed": 4, "minZoom": 4, "maxZoom": 72 },
+      "upgradeStacks": true,
+      "unlockRegions": true,
+      "nameKey": "phases.daybreak.name",
+      "descriptionKey": "phases.daybreak.description",
+      "hintKey": "phases.daybreak.hint",
+      "rewardKey": "phases.daybreak.reward"
+    }
+  ]
+}

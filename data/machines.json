@@ -1,37 +1,78 @@
 [
-  {"id":"empty","icon":"empty","materials":[]},
-  {"id":"belt","icon":"belt","materials":[{"item":"plate","amount":1}],"beltInterval":5,"beltRate":60},
-  {"id":"iron-drill","icon":"iron-drill","materials":[{"item":"plate","amount":4}],"power":10,"outputSlots":1,"nextMaterials":[{"item":"plate","amount":12},{"item":"rivet","amount":8}]},
-  {"id":"silica-drill","icon":"silica-drill","materials":[{"item":"plate","amount":4}],"power":10,"outputSlots":1,"nextMaterials":[{"item":"plate","amount":12},{"item":"rivet","amount":8}]},
-  {"id":"fuel-drill","icon":"fuel-drill","materials":[{"item":"plate","amount":4}],"power":10,"outputSlots":1,"nextMaterials":[{"item":"plate","amount":12},{"item":"rivet","amount":8}]},
-  {"id":"smelter","icon":"smelter","materials":[{"item":"plate","amount":5}],"power":13,"outputSlots":1,"inputSlots":1,"nextMaterials":[{"item":"iron-ingot","amount":8}]},
-  {"id":"grinder","icon":"grinder","materials":[{"item":"plate","amount":5}],"power":14,"outputSlots":1,"inputSlots":1},
-  {"id":"calibrator","icon":"calibrator","materials":[{"item":"plate","amount":5}],"power":12,"outputSlots":1,"inputSlots":1},
-  {"id":"assembler","icon":"assembler","materials":[{"item":"plate","amount":8}],"power":19,"outputSlots":1,"inputSlots":1,"nextMaterials":[{"item":"plate","amount":8},{"item":"rivet","amount":8},{"item":"copper-wire","amount":4}]},
-  {"id":"generator","icon":"generator","inputSlots":1,"materials":[{"item":"plate","amount":8}],"generation":108,"nextMaterials":[{"item":"iron-ingot","amount":8}]},
-  {"id":"battery","icon":"battery","materials":[{"item":"plate","amount":6}],"batteryPower":40,"batteryCapacity":24000,"nextMaterials":[{"item":"plate","amount":8},{"item":"copper-wire","amount":8}]},
-  {"id":"solar","icon":"solar","materials":[{"item":"plate","amount":6}],"generation":55},
-  {"id":"depot","icon":"depot","storageSlots":8,"materials":[{"item":"plate","amount":4}]},
-  {"id":"station","icon":"station","inputSlots":1,"materials":[{"item":"plate","amount":8}],"power":85},
-  {"id":"kit-press","icon":"kit-press","materials":[{"item":"plate","amount":5}],"power":12,"outputSlots":1,"inputSlots":1},
-  {"id":"splitter","icon":"splitter","materials":[{"item":"plate","amount":5}],"beltInterval":5,"beltRate":60},
-  {"id":"kiln","icon":"kiln","materials":[{"item":"plate","amount":8}],"power":45,"outputSlots":1,"inputSlots":1,"nextMaterials":[{"item":"plate","amount":8},{"item":"frame","amount":4}]},
-  {"id":"simple-miner","icon":"simple-miner","materials":[{"item":"iron","amount":5}],"power":0,"outputSlots":1,"nextMaterials":[{"item":"iron","amount":10}]},
-  {"id":"bench","icon":"bench","materials":[{"item":"plate","amount":2}],"power":0,"outputSlots":1,"inputSlots":1,"nextMaterials":[{"item":"iron-ingot","amount":8}],"nextPower":10},
-  {"id":"freight-yard","icon":"freight-yard","storageSlots":4,"crateSlots":2,"materials":[{"item":"plate","amount":8}]},
-  {"id":"industrial-miner","icon":"industrial-miner","materials":[{"item":"plate","amount":4}],"nextMaterials":[{"item":"plate","amount":12},{"item":"rivet","amount":8}]},
-  {"id":"cable","icon":"cable","materials":[{"item":"plate","amount":1}],"span":3,"nextSpan":1,"nextMaterials":[{"item":"copper-wire","amount":2}]},
-  {"id":"fast-belt","icon":"fast-belt","materials":[{"item":"plate","amount":2}],"beltInterval":2,"beltRate":120},
-  {"id":"merger","icon":"merger","materials":[{"item":"plate","amount":5}],"beltInterval":5,"beltRate":60},
-  {"id":"crossing","icon":"crossing","materials":[{"item":"plate","amount":6}],"beltInterval":5,"beltRate":60},
-  {"id":"development-hub","icon":"development-hub","materials":[{"item":"plate","amount":8}]},
-  {"id":"express-belt","icon":"express-belt","materials":[{"item":"plate","amount":3}],"beltInterval":1,"beltRate":270},
-  {"id":"reinforced-iron-drill","icon":"reinforced-iron-drill","materials":[{"item":"plate","amount":8}],"power":16,"outputSlots":1,"nextMaterials":[{"item":"frame","amount":4},{"item":"armature","amount":4},{"item":"ferrosilicon","amount":2}]},
-  {"id":"reinforced-silica-drill","icon":"reinforced-silica-drill","materials":[{"item":"plate","amount":8}],"power":16,"outputSlots":1,"nextMaterials":[{"item":"frame","amount":4},{"item":"armature","amount":4},{"item":"ferrosilicon","amount":2}]},
-  {"id":"reinforced-fuel-drill","icon":"reinforced-fuel-drill","materials":[{"item":"plate","amount":8}],"power":16,"outputSlots":1,"nextMaterials":[{"item":"frame","amount":4},{"item":"armature","amount":4},{"item":"ferrosilicon","amount":2}]},
-  {"id":"reinforced-miner","icon":"reinforced-miner","materials":[{"item":"plate","amount":8}],"nextMaterials":[{"item":"frame","amount":4},{"item":"armature","amount":4},{"item":"ferrosilicon","amount":2}]},
-  {"id":"splicer","icon":"splicer","materials":[{"item":"frame","amount":4},{"item":"armature","amount":2}],"power":23,"inputSlots":1,"outputSlots":1,"size":[2,2],"ports":[{"role":"input","x":0,"y":0,"side":"west"},{"role":"input","x":0,"y":1,"side":"west"},{"role":"input","x":1,"y":0,"side":"north"},{"role":"output","x":1,"y":0,"side":"east"}]},
-  {"id":"ultra-belt","icon":"ultra-belt","materials":[{"item":"plate","amount":3},{"item":"rivet","amount":2}],"beltInterval":2,"beltRate":600},
-  {"id":"copper-drill","icon":"copper-drill","materials":[{"item":"plate","amount":12},{"item":"rivet","amount":8}],"power":10,"outputSlots":1},
-  {"id":"reinforced-copper-drill","icon":"reinforced-copper-drill","materials":[{"item":"frame","amount":4},{"item":"armature","amount":4},{"item":"ferrosilicon","amount":2}],"power":16,"outputSlots":1}
+  { "id": "empty", "icon": "empty", "category": "none", "materials": [] },
+
+  { "id": "belt", "icon": "belt", "category": "logistics", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 1 }], "beltTier": 1, "beltRate": 60, "laneCapacity": 1 },
+  { "id": "fast-belt", "icon": "fast-belt", "category": "logistics", "unlockPhase": 1, "materials": [{ "item": "iron-plate", "amount": 1 }, { "item": "copper-wire", "amount": 1 }], "beltTier": 2, "beltRate": 120, "laneCapacity": 1 },
+  { "id": "express-belt", "icon": "express-belt", "category": "logistics", "unlockPhase": 2, "materials": [{ "item": "frame", "amount": 1 }, { "item": "copper-wire", "amount": 1 }], "beltTier": 3, "beltRate": 270, "laneCapacity": 1 },
+  { "id": "ultra-belt", "icon": "ultra-belt", "category": "logistics", "unlockPhase": 3, "materials": [{ "item": "frame", "amount": 1 }, { "item": "coil", "amount": 1 }], "beltTier": 4, "beltRate": 600, "laneCapacity": 1 },
+  { "id": "splitter", "icon": "splitter", "category": "logistics", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 4 }, { "item": "copper-wire", "amount": 2 }], "beltTier": 0, "beltRate": 600, "laneCapacity": 1 },
+  { "id": "merger", "icon": "merger", "category": "logistics", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 4 }, { "item": "copper-wire", "amount": 2 }], "beltTier": 0, "beltRate": 600, "laneCapacity": 1 },
+  { "id": "crossing", "icon": "crossing", "category": "logistics", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 4 }, { "item": "copper-wire", "amount": 2 }], "beltTier": 0, "beltRate": 600, "laneCapacity": 1 },
+  { "id": "depot", "icon": "depot", "category": "logistics", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 8 }], "size": [2, 2], "storageSlots": 12, "ports": [
+    { "role": "input", "x": 0, "y": 0, "side": "west" },
+    { "role": "input", "x": 0, "y": 1, "side": "west" },
+    { "role": "output", "x": 1, "y": 0, "side": "east" },
+    { "role": "output", "x": 1, "y": 1, "side": "east" }
+  ] },
+
+  { "id": "basic-miner", "icon": "basic-miner", "category": "extraction", "unlockPhase": 0, "materials": [{ "item": "iron", "amount": 8 }], "size": [2, 2], "power": 0, "minerRatePerMin": 30, "outputSlots": 1, "moduleSlots": 0, "ports": [
+    { "role": "output", "x": 1, "y": 0, "side": "east" }
+  ] },
+  { "id": "industrial-miner", "icon": "industrial-miner", "category": "extraction", "unlockPhase": 1, "materials": [{ "item": "iron-plate", "amount": 10 }, { "item": "frame", "amount": 4 }, { "item": "copper-wire", "amount": 4 }], "size": [2, 2], "power": 12, "minerRatePerMin": 60, "outputSlots": 1, "moduleSlots": 2, "ports": [
+    { "role": "output", "x": 1, "y": 0, "side": "east" }
+  ] },
+  { "id": "reinforced-miner", "icon": "reinforced-miner", "category": "extraction", "unlockPhase": 3, "materials": [{ "item": "frame", "amount": 8 }, { "item": "coil", "amount": 4 }, { "item": "speed-module", "amount": 2 }], "size": [2, 2], "power": 24, "minerRatePerMin": 120, "outputSlots": 2, "moduleSlots": 3, "ports": [
+    { "role": "output", "x": 1, "y": 0, "side": "east" },
+    { "role": "output", "x": 1, "y": 1, "side": "east" }
+  ] },
+
+  { "id": "smelter", "icon": "smelter", "category": "processing", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 8 }], "size": [2, 2], "power": 15, "speedMultiplierPct": 100, "inputSlots": 1, "outputSlots": 1, "moduleSlots": 2, "ports": [
+    { "role": "input", "x": 0, "y": 0, "side": "west" },
+    { "role": "input", "x": 0, "y": 1, "side": "west" },
+    { "role": "output", "x": 1, "y": 0, "side": "east" }
+  ] },
+  { "id": "fabricator", "icon": "fabricator", "category": "processing", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 8 }, { "item": "copper-wire", "amount": 4 }], "size": [2, 2], "power": 12, "speedMultiplierPct": 100, "inputSlots": 1, "outputSlots": 1, "moduleSlots": 2, "ports": [
+    { "role": "input", "x": 0, "y": 0, "side": "west" },
+    { "role": "input", "x": 0, "y": 1, "side": "west" },
+    { "role": "output", "x": 1, "y": 0, "side": "east" }
+  ] },
+  { "id": "assembler", "icon": "assembler", "category": "processing", "unlockPhase": 1, "materials": [{ "item": "iron-plate", "amount": 12 }, { "item": "frame", "amount": 6 }, { "item": "copper-wire", "amount": 8 }], "size": [3, 2], "power": 25, "speedMultiplierPct": 100, "inputSlots": 1, "outputSlots": 1, "moduleSlots": 2, "ports": [
+    { "role": "input", "x": 0, "y": 0, "side": "west" },
+    { "role": "input", "x": 0, "y": 1, "side": "west" },
+    { "role": "output", "x": 2, "y": 0, "side": "east" }
+  ] },
+  { "id": "splicer", "icon": "splicer", "category": "processing", "unlockPhase": 1, "materials": [{ "item": "frame", "amount": 16 }, { "item": "coil", "amount": 8 }, { "item": "lens", "amount": 6 }], "size": [3, 3], "power": 40, "speedMultiplierPct": 100, "inputSlots": 1, "outputSlots": 1, "moduleSlots": 3, "ports": [
+    { "role": "input", "x": 0, "y": 0, "side": "west" },
+    { "role": "input", "x": 0, "y": 1, "side": "west" },
+    { "role": "input", "x": 0, "y": 2, "side": "west" },
+    { "role": "output", "x": 2, "y": 1, "side": "east" }
+  ] },
+
+  { "id": "pole", "icon": "pole", "category": "power", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 2 }, { "item": "copper-wire", "amount": 2 }], "size": [1, 1], "powerRadius": 5, "wireSpan": 9 },
+  { "id": "substation", "icon": "substation", "category": "power", "unlockPhase": 3, "materials": [{ "item": "frame", "amount": 8 }, { "item": "coil", "amount": 8 }], "size": [2, 2], "powerRadius": 11, "wireSpan": 16, "ports": [] },
+  { "id": "generator", "icon": "generator", "category": "power", "unlockPhase": 0, "materials": [{ "item": "iron-plate", "amount": 12 }, { "item": "copper-wire", "amount": 4 }], "size": [3, 2], "generation": 120, "inputSlots": 1, "ports": [
+    { "role": "input", "x": 0, "y": 0, "side": "west" },
+    { "role": "input", "x": 0, "y": 1, "side": "west" }
+  ] },
+  { "id": "solar", "icon": "solar", "category": "power", "unlockPhase": 2, "materials": [{ "item": "frame", "amount": 6 }, { "item": "lens", "amount": 4 }, { "item": "copper-wire", "amount": 6 }], "size": [2, 2], "generation": 180, "ports": [] },
+  { "id": "battery", "icon": "battery", "category": "power", "unlockPhase": 1, "materials": [{ "item": "frame", "amount": 6 }, { "item": "copper-wire", "amount": 8 }, { "item": "silicon", "amount": 4 }], "size": [2, 2], "batteryPower": 80, "batteryCapacity": 72000, "ports": [] },
+
+  { "id": "hub", "icon": "hub", "category": "none", "unlockPhase": 0, "materials": [], "size": [3, 3], "inputSlots": 4, "ports": [
+    { "role": "input", "x": 1, "y": 0, "side": "north" },
+    { "role": "input", "x": 2, "y": 1, "side": "east" },
+    { "role": "input", "x": 1, "y": 2, "side": "south" },
+    { "role": "input", "x": 0, "y": 1, "side": "west" }
+  ] },
+  { "id": "station", "icon": "station", "category": "orbital", "unlockPhase": 1, "materials": [{ "item": "frame", "amount": 16 }, { "item": "copper-wire", "amount": 12 }], "size": [3, 3], "power": 100, "inputSlots": 2, "ports": [
+    { "role": "input", "x": 1, "y": 0, "side": "north" },
+    { "role": "input", "x": 2, "y": 1, "side": "east" },
+    { "role": "input", "x": 1, "y": 2, "side": "south" },
+    { "role": "input", "x": 0, "y": 1, "side": "west" }
+  ] },
+  { "id": "freight-yard", "icon": "freight-yard", "category": "orbital", "unlockPhase": 2, "materials": [{ "item": "frame", "amount": 12 }, { "item": "coil", "amount": 8 }], "size": [3, 2], "storageSlots": 12, "crateSlots": 6, "ports": [
+    { "role": "input", "x": 0, "y": 0, "side": "west" },
+    { "role": "input", "x": 0, "y": 1, "side": "west" },
+    { "role": "output", "x": 2, "y": 0, "side": "east" },
+    { "role": "output", "x": 2, "y": 1, "side": "east" }
+  ] }
 ]

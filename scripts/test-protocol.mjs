@@ -4,81 +4,80 @@ import { loadContent } from './content.mjs';
 
 const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, watch: null } });
 try {
-  const { Op, SNAPSHOT_HEADER_WORDS, SNAPSHOT_CELL_WORDS, WORLD_WIDTH, WORLD_HEIGHT } =
-    await server.ssrLoadModule('/src/generated-content.ts');
+  const {
+    Op, SNAPSHOT_HEADER_WORDS, SNAPSHOT_CELL_WORDS, WORLD_WIDTH, WORLD_HEIGHT, SAVE_VERSION,
+  } = await server.ssrLoadModule('/src/generated-content.ts');
   const { SnapshotLayout, attachView } = await server.ssrLoadModule('/src/world-view.ts');
   const { ConstructionSupply } = await server.ssrLoadModule('/src/construction-supply.ts');
   const { progression, selectedRecipe } = await server.ssrLoadModule('/src/model.ts');
-  const { beltArrivalData, cargoAt, constructionAvailable, deviceAt, readBlueprints, readDirectory } =
+  const { beltArrivalData, cargoAt, constructionAvailable, deviceAt, wireLinks, readBlueprints } =
     await server.ssrLoadModule('/src/sim-data.ts');
+
   const { protocol } = loadContent();
-  assert.deepEqual([SNAPSHOT_HEADER_WORDS, SNAPSHOT_CELL_WORDS, WORLD_WIDTH, WORLD_HEIGHT], [98, 19, 56, 34]);
+  assert.deepEqual([SNAPSHOT_HEADER_WORDS, SNAPSHOT_CELL_WORDS, WORLD_WIDTH, WORLD_HEIGHT, SAVE_VERSION], [90, 10, 128, 84, 20]);
   for (const [name, code] of Object.entries(protocol.commands)) assert.equal(Op[name], code);
-  assert.deepEqual([Op.Place, Op.Transfer, Op.BuildTransport, Op.TakeCargo, Op.RemoveCables, Op.SubmitDevelopment],
-    [1, 15, 20, 21, 28, 29]);
 
-  const header = Array(98).fill(0);
-  const layout = new SnapshotLayout(Int32Array.of(9, 13, 12, 0, 1, 0, 1, 0, 0, 15), 1, 1);
-  const grid = [8, 3, 2, 90];
-  const progressionWords = [1, 24, 1, 4, 6, 64, 0, 0, 1, 1, 2, 3, 1];
-  const recipeHeader = [0, 0, ...Array(10).fill(0)];
-  // Literal offsets and fields capture the bytes consumed by the frontend.
-  const frame = Int32Array.of(...header, 0, 0, 0, 0,
-    112, 112, 116, 120, 135, 148, 165, 190, 193, 194,
-    ...grid, 0, 1, 28, 2, ...recipeHeader, 0, 23233, 60, ...progressionWords,
-    9, 0, 21, 2, 70, 3, 17, 42, 1, -4, 20, 2, 0, 2, 10, 20, 0,
-    0, 70, 1, 2, 3, 4, 5, 6, 7, 1, 2, 1, 32, 100, 7,
-    1, 71, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 2, 32, 1);
-  attachView(frame,layout);
-  assert.equal(progression(frame).slots,24);
-  assert.deepEqual(selectedRecipe(frame,0),{key:23233,ticks:60});
-  assert.deepEqual(cargoAt(frame,0,0),{location:0,id:21,item:2,identity:70,from:3,since:17,until:42,blocked:true});
-  assert.deepEqual([...beltArrivalData(frame)],[-4,20,2,0,2,10,20,0]);
-  assert.deepEqual(deviceAt(frame,0),{
-    identity:70,grade:1,ore:2,demand:3,used:4,generated:5,charged:6,discharged:7,
-    slots:[{item:2,role:'input',count:32,stack:100,room:true,canPut:true,canTake:true}],
-  });
-  assert.deepEqual(deviceAt(frame,1).slots,[]);
-  assert.equal(constructionAvailable(frame,2),32);
-  const requests=[];
-  const preview=new ConstructionSupply(request=>requests.push(request));
-  const materials=[{item:2,count:32}];
-  assert.deepEqual(preview.preview(frame,1,materials),[]);
-  const shifted=frame.slice();
-  attachView(shifted,layout);
-  shifted[37]=1;
-  shifted[177]--;
-  shifted[192]--;
-  assert.equal(constructionAvailable(shifted,2),32);
-  assert.deepEqual(preview.preview(shifted,1,materials),[]);
-  assert.equal(requests.length,2,'A changed withdrawal plan invalidates the preview even when total stock is stable');
-  assert.equal(preview.receive(requests[0].request,Int32Array.of(1,0,2,32).buffer),false);
-  assert.equal(preview.receive(requests[1].request,Int32Array.of(1,0,2,31).buffer),true);
-  assert.deepEqual(preview.preview(shifted,1,materials),[{tile:0,used:[{item:2,count:31}]}]);
+  // Build synthetic 1x1 layout (4 header words + 5 layout cell words + 1 footprint + 1 wire link)
+  const layout = new SnapshotLayout(Int32Array.of(
+    7, 1, 1, 1,           // revision=7, phase=1, fpCount=1, wlCount=1
+    12, 0, 0, 1, 1,       // kind=Smelter, dir=0, terrain=0, ore=1, grid=1
+    0, 0, 15,             // Footprint(tile=0, anchor=0, masks=15)
+    0, 0, 1,              // WireLink(from=0, to=0, grid=1)
+  ), 1, 1);
 
-  const empty = Int32Array.of(...header, 0, 0, 0, 0,
-    112, 112, 116, 116, 128, 141, 142, 142, 142, 142,
-    ...grid, ...recipeHeader, ...progressionWords, 9);
-  attachView(empty,layout);
-  assert.equal(deviceAt(empty,0),undefined);
-  assert.equal(cargoAt(empty,0,0),undefined);
-  assert.equal(constructionAvailable(empty,2),0);
-  assert.deepEqual(readBlueprints(Int32Array.of(0,0).buffer),[]);
+  const header = Array(90).fill(0);
+  // 90 header + 4 bounds + 10 section directory words = 104
+  // 0 dynamic tiles (bounds 0,0,0,0) -> ExtraTiles starts at 104
+  const grid = [120, 45, 80, 12000, 72000]; // 5 words
+  const ground = [0, 1, 11, 5];             // 4 words
+  const recipe = [0, 12345, 30, 15];        // 4 words
+  const prog = [1, 24, 2, 7, 72, 3, 0, 1];  // 8 words
+  const transport = [7, 0, 21, 5, 70, 0, 10, 40, 1, -1, 20, 5, 0, 0, 10, 20, 0]; // 1 + 8 + 8 = 17 words
+  const dev0 = [0, 70, 1, 15, 15, 0, 0, 0, 1, 1, 5, 1, 20, 100, 7]; // 10 + 5 = 15 words
+  const wh = [0, 5, 42]; // 3 words
+  const faults = [0];    // 1 word
 
-  const brokenSection=frame.slice();
-  brokenSection[104]=111;
-  assert.throws(()=>attachView(brokenSection,layout), /snapshot section Ground/);
-  const brokenGround=frame.slice();
-  brokenGround[105]=121;
-  assert.throws(()=>attachView(brokenGround,layout), /Ground row boundary/);
-  const brokenSlots=frame.slice();
-  brokenSlots[174]=99;
-  attachView(brokenSlots,layout);
-  assert.throws(()=>deviceAt(brokenSlots,0), /Devices\.Slots/);
-  assert.throws(()=>readBlueprints(Int32Array.of(0,1,1,1,1,1,1,1,1,-1,1).buffer), /Blueprints\.Name/);
-  assert.throws(()=>readDirectory(Int32Array.of(1,2).buffer), /Directory/);
-  console.log('Fixed protocol frames verified: commands, layout, cargo, inventory, empty lists and named section errors.');
+  let off = 104;
+  const sExtra = off;
+  const sGrids = off; off += grid.length;
+  const sGround = off; off += ground.length;
+  const sRecipes = off; off += recipe.length;
+  const sProg = off; off += prog.length;
+  const sTrans = off; off += transport.length;
+  const sDevs = off; off += dev0.length;
+  const sWh = off; off += wh.length;
+  const sFaults = off; off += faults.length;
+  const sEnd = off;
+
+  const frame = Int32Array.of(
+    ...header, 0, 0, 0, 0,
+    sExtra, sGrids, sGround, sRecipes, sProg, sTrans, sDevs, sWh, sFaults, sEnd,
+    ...grid, ...ground, ...recipe, ...prog, ...transport, ...dev0, ...wh, ...faults,
+  );
+  attachView(frame, layout);
+
+  assert.equal(progression(frame).slots, 24);
+  assert.deepEqual(selectedRecipe(frame, 0), { key: 12345, ticks: 30, power: 15 });
+  assert.deepEqual(cargoAt(frame, 0, 0), { location: 0, id: 21, item: 5, identity: 70, from: 0, since: 10, until: 40, blocked: true });
+  assert.deepEqual([...beltArrivalData(frame)], [-1, 20, 5, 0, 0, 10, 20, 0]);
+  assert.equal(deviceAt(frame, 0)?.modules, 1);
+  assert.equal(deviceAt(frame, 0)?.slots[0].count, 20);
+  assert.equal(constructionAvailable(frame, 5), 42);
+  assert.equal(wireLinks(frame).length, 1);
+  assert.deepEqual(readBlueprints(Int32Array.of(0).buffer), []);
+
+  const requests = [];
+  const preview = new ConstructionSupply(req => requests.push(req));
+  assert.deepEqual(preview.preview(frame, 0, [{ item: 5, count: 10 }]), []);
+  assert.equal(requests.length, 1);
+  assert.equal(preview.receive(requests[0].request, Int32Array.of(1, 0, 5, 10).buffer), true);
+  assert.deepEqual(preview.preview(frame, 0, [{ item: 5, count: 10 }]), [{ tile: 0, used: [{ item: 5, count: 10 }] }]);
+
+  const broken = frame.slice();
+  broken[96] = 100; // invalid Ground offset
+  assert.throws(() => attachView(broken, layout), /Invalid snapshot section/);
+
+  console.log('Daybreak 2.0 protocol frames verified: commands, layout, wire links, cargo, devices, progression & error checks.');
 } finally {
   await server.close();
 }

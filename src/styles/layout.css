@@ -1,0 +1,334 @@
+/* ─── Shell & 100% Full-Screen Map Canvas ─── */
+.shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.map {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background: var(--bg-abyss);
+  overflow: hidden;
+}
+
+#world {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+#world[data-tool="active"] { cursor: crosshair; }
+#world:active { cursor: grabbing; }
+
+.map-labels, .ground-markers {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+/* ─── Top Floating HUD Layer ─── */
+.hud-top {
+  position: fixed;
+  top: calc(10px + var(--safe-top));
+  left: calc(12px + var(--safe-left));
+  right: calc(12px + var(--safe-right));
+  z-index: 20;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  pointer-events: none;
+}
+.hud-top-left { justify-self: start; pointer-events: auto; max-width: min(340px, 34vw); }
+.hud-top-center { justify-self: center; pointer-events: auto; }
+.hud-top-right { justify-self: end; pointer-events: auto; }
+
+/* ─── Mutually-Exclusive Context Side Sheet (Desktop Default) ─── */
+.side-sheet {
+  position: fixed;
+  top: calc(64px + var(--safe-top));
+  right: calc(12px + var(--safe-right));
+  bottom: calc(96px + var(--safe-bottom));
+  width: min(368px, calc(100vw - 24px));
+  z-index: 30;
+  pointer-events: none;
+  transform: translateX(calc(100% + 24px));
+  opacity: 0;
+  transition: transform 0.24s var(--ease-out), opacity 0.20s ease;
+}
+.side-sheet[data-open="true"] {
+  transform: translateX(0);
+  opacity: 1;
+}
+.sheet-surface {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-float);
+  pointer-events: auto;
+  overflow: hidden;
+}
+.side-sheet[data-open="false"] .sheet-surface { pointer-events: none; }
+.sheet-handle { display: none; }
+
+/* ─── Desktop & Tablet Bottom Floating Build Dock ─── */
+.build-dock {
+  position: fixed;
+  left: 50%;
+  bottom: calc(12px + var(--safe-bottom));
+  transform: translateX(-50%);
+  z-index: 25;
+  max-width: calc(100vw - 140px - var(--safe-left) - var(--safe-right));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.build-dock > * { pointer-events: auto; }
+
+/* ─── Active Construction Draft Capsule ─── */
+.draft-pill {
+  position: fixed;
+  left: 50%;
+  bottom: calc(108px + var(--safe-bottom));
+  transform: translateX(-50%);
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: calc(100vw - 24px);
+  padding: 6px 10px 6px 14px;
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  border-radius: var(--radius-pill);
+  box-shadow: 0 8px 32px rgba(2, 6, 16, 0.65), 0 0 24px rgba(245, 158, 11, 0.14);
+}
+.draft-pill--drop {
+  border-color: var(--cyan);
+}
+
+/* ─── Floating Camera Controls ─── */
+.map-controls {
+  position: fixed;
+  right: calc(14px + var(--safe-right));
+  bottom: calc(16px + var(--safe-bottom));
+  z-index: 22;
+  display: flex;
+  flex-direction: row;
+  gap: 6px;
+}
+
+/* ─── Mobile Bottom Nav (Hidden on Desktop/Tablet) ─── */
+.mobile-nav { display: none; }
+
+/* ─── Toast Notice ─── */
+.notice {
+  position: fixed;
+  top: calc(64px + var(--safe-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  pointer-events: none;
+  padding: 8px 16px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: var(--ink);
+  font-weight: 500;
+  font-size: 13px;
+  box-shadow: var(--shadow-float);
+  max-width: min(440px, calc(100vw - 24px));
+  text-align: center;
+}
+.notice.error {
+  border-color: rgba(251, 113, 133, 0.65);
+  color: #fecdd3;
+}
+.notice.celebrate {
+  border-color: rgba(253, 224, 138, 0.72);
+  color: var(--gold);
+  box-shadow: 0 8px 32px rgba(245, 158, 11, 0.28);
+}
+
+/* =========================================================================
+   RESPONSIVE VIEWPORT 2: TABLET (720px – 1023px)
+   ========================================================================= */
+.shell[data-viewport="tablet"] .hud-top {
+  grid-template-columns: auto 1fr auto;
+}
+.shell[data-viewport="tablet"] .hud-top-left { max-width: 220px; }
+.shell[data-viewport="tablet"] .build-dock {
+  max-width: calc(100vw - 110px);
+}
+.shell[data-viewport="tablet"] .side-sheet {
+  width: min(344px, calc(100vw - 24px));
+}
+
+/* =========================================================================
+   RESPONSIVE VIEWPORT 3: MOBILE PORTRAIT (< 720px Portrait)
+   Map retains >= 75% central viewport; 3-stage Bottom Sheet; Thumb Nav!
+   ========================================================================= */
+.shell[data-viewport="mobile-portrait"] .hud-top {
+  top: calc(8px + var(--safe-top));
+  left: calc(8px + var(--safe-left));
+  right: calc(8px + var(--safe-right));
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+}
+.shell[data-viewport="mobile-portrait"] .hud-top-left {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  max-width: 100%;
+  justify-self: stretch;
+}
+.shell[data-viewport="mobile-portrait"] .hud-top-center {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
+}
+.shell[data-viewport="mobile-portrait"] .hud-top-right {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+}
+.shell[data-viewport="mobile-portrait"] .build-dock { display: none; }
+
+.shell[data-viewport="mobile-portrait"] .mobile-nav {
+  position: fixed;
+  left: calc(8px + var(--safe-left));
+  right: calc(8px + var(--safe-right));
+  bottom: calc(8px + var(--safe-bottom));
+  z-index: 32;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 5px;
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-float);
+}
+
+.shell[data-viewport="mobile-portrait"] .side-sheet {
+  top: auto;
+  left: calc(8px + var(--safe-left));
+  right: calc(8px + var(--safe-right));
+  bottom: calc(74px + var(--safe-bottom));
+  width: auto;
+  height: min(44dvh, 380px);
+  transform: translateY(calc(100% + 90px));
+}
+.shell[data-viewport="mobile-portrait"] .side-sheet[data-snap="full"] {
+  height: min(76dvh, 660px);
+}
+.shell[data-viewport="mobile-portrait"] .side-sheet[data-open="true"] {
+  transform: translateY(0);
+}
+.shell[data-viewport="mobile-portrait"] .sheet-handle {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  height: 22px;
+  flex: none;
+}
+.shell[data-viewport="mobile-portrait"] .sheet-handle span {
+  width: 40px;
+  height: 4px;
+  border-radius: 4px;
+  background: rgba(157, 180, 208, 0.35);
+}
+
+.shell[data-viewport="mobile-portrait"] .draft-pill {
+  bottom: calc(76px + var(--safe-bottom));
+  border-radius: var(--radius-lg);
+  padding: 8px 10px;
+  width: calc(100vw - 16px - var(--safe-left) - var(--safe-right));
+}
+
+.shell[data-viewport="mobile-portrait"] .map-controls {
+  top: calc(108px + var(--safe-top));
+  right: calc(8px + var(--safe-right));
+  bottom: auto;
+  flex-direction: column;
+}
+.shell[data-viewport="mobile-portrait"] .notice {
+  top: calc(104px + var(--safe-top));
+}
+
+/* =========================================================================
+   RESPONSIVE VIEWPORT 4: MOBILE LANDSCAPE (height <= 520px Landscape)
+   NEVER two drawers! Single 274px compact right sheet -> >= 65% open map!
+   ========================================================================= */
+.shell[data-viewport="mobile-landscape"] .hud-top {
+  top: calc(6px + var(--safe-top));
+  left: calc(8px + var(--safe-left));
+  right: calc(8px + var(--safe-right));
+  grid-template-columns: auto 1fr auto;
+  gap: 6px;
+}
+.shell[data-viewport="mobile-landscape"] .hud-top-left { max-width: 190px; }
+.shell[data-viewport="mobile-landscape"] .build-dock { display: none; }
+
+.shell[data-viewport="mobile-landscape"] .mobile-nav {
+  position: fixed;
+  left: calc(8px + var(--safe-left));
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 32;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 5px;
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-float);
+}
+
+.shell[data-viewport="mobile-landscape"] .side-sheet {
+  top: calc(50px + var(--safe-top));
+  right: calc(8px + var(--safe-right));
+  bottom: calc(8px + var(--safe-bottom));
+  width: min(286px, 38vw);
+}
+
+.shell[data-viewport="mobile-landscape"] .draft-pill {
+  bottom: calc(8px + var(--safe-bottom));
+  padding: 5px 10px;
+}
+
+.shell[data-viewport="mobile-landscape"] .map-controls {
+  left: calc(8px + var(--safe-left));
+  right: auto;
+  bottom: calc(8px + var(--safe-bottom));
+  flex-direction: row;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-sheet { transition: none; }
+}

@@ -1,10 +1,9 @@
 use crate::belts::{node, Cargo};
-use crate::campaign::Stage;
 use crate::catalog::*;
 use crate::footprints::Outlet;
 use crate::world::World;
 
-pub(crate) const BELT_ARRIVAL_TICKS: u32 = 12;
+pub(crate) const BELT_ARRIVAL_TICKS: u32 = 10;
 
 pub(crate) struct BeltArrival {
     pub from: i32,
@@ -50,25 +49,8 @@ impl World {
                 self.next_cargo_id += 1;
             }
             self.belt.segments[id].enter(cargo, from, self.tick);
-        } else if kind == DEPOT {
-            let warehouse = &mut self.cells[anchor];
-            warehouse.set_material(
-                cargo.item,
-                warehouse.inv[cargo.item as usize] + 1,
-                self.progression.stack_limit(cargo.item),
-            );
-            if cargo.item == PLATE && cargo.source != 0 {
-                self.delivered = self.delivered.saturating_add(1);
-                if self.legacy_recipes && matches!(self.stage, Stage::Belt | Stage::BeltFed) {
-                    self.stage = Stage::Expand;
-                }
-            }
-            if cargo.item == KIT && cargo.source != 0 {
-                self.kit_total = self.kit_total.saturating_add(1);
-                if let Some(press) = self.cells.get_mut(cargo.source as usize - 1) {
-                    press.last_kit_delivery = self.tick;
-                }
-            }
+        } else if kind == HUB {
+            self.credit_hub_delivery(cargo.item, 1);
         } else {
             let receiver = &mut self.cells[anchor];
             receiver.set_material(
@@ -76,21 +58,6 @@ impl World {
                 receiver.inv[cargo.item as usize] + 1,
                 self.progression.stack_limit(cargo.item),
             );
-            if !self.legacy_recipes
-                && matches!(self.stage, Stage::Belt | Stage::BeltFed)
-                && kind == BENCH
-                && cargo.item == IRON_INGOT
-                && cargo.id != 0
-            {
-                self.cells[anchor].belt_iron += 1;
-                self.stage = Stage::BeltFed;
-            } else if self.legacy_recipes
-                && self.stage == Stage::Belt
-                && kind == BENCH
-                && cargo.item == IRON
-            {
-                self.stage = Stage::BeltFed;
-            }
         }
     }
 
@@ -111,31 +78,29 @@ impl World {
 
     fn machine_output(&self, tile: usize) -> Option<Cargo> {
         let cell = &self.cells[tile];
-        let (item, source) = if cell.kind == FREIGHT_YARD && RECEIVERS.contains(&tile) {
-            (cell.inv.iter().position(|&count| count > 0)? as u8, 0)
-        } else if cell.kind == DEPOT && cell.cfg != 0 && cell.inv[cell.cfg as usize] > 0 {
-            (cell.cfg, 0)
-        } else if let Some(r) = self.recipe_at(tile) {
-            if self.stage < Stage::Belt
-                || cell.inv[r.output as usize] == 0
-                || (cell.kind == SIMPLE_MINER && !self.legacy_recipes)
-            {
+        let item = if cell.kind == FREIGHT_YARD {
+            if matches!(bridgehead_role(tile), Some((_, false))) {
+                cell.inv
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|&(_, &c)| c > 0)
+                    .map(|(i, _)| i as u8)?
+            } else {
                 return None;
             }
-            (
-                r.output,
-                if matches!(r.output, KIT | PLATE) {
-                    tile as u32 + 1
-                } else {
-                    0
-                },
-            )
+        } else if cell.kind == DEPOT && cell.cfg != 0 && cell.inv[cell.cfg as usize] > 0 {
+            cell.cfg
+        } else if let Some(r) = self.recipe_at(tile) {
+            if cell.inv[r.output as usize] == 0 {
+                return None;
+            }
+            r.output
         } else {
             return None;
         };
         Some(Cargo {
             item,
-            source,
             ..Cargo::default()
         })
     }
@@ -166,14 +131,14 @@ impl World {
             }
             Source::Machine(outlet) => {
                 let tile = outlet.anchor;
+                let stack = self.progression.stack_limit(cargo.item);
                 let cell = &mut self.cells[tile];
-                cell.set_material(
-                    cargo.item,
-                    cell.inv[cargo.item as usize] - 1,
-                    self.progression.stack_limit(cargo.item),
-                );
-                if let Some(line) = RECEIVERS.iter().position(|&pos| tile == pos) {
-                    self.routes[line].delivered = self.routes[line].delivered.saturating_add(1);
+                cell.set_material(cargo.item, cell.inv[cargo.item as usize] - 1, stack);
+                if cell.kind == FREIGHT_YARD {
+                    if let Some((city, false)) = bridgehead_role(tile) {
+                        self.routes[city - 1].delivered =
+                            self.routes[city - 1].delivered.saturating_add(1);
+                    }
                 }
             }
         }
@@ -211,11 +176,6 @@ impl World {
         ))
     }
 
-    fn machine_send_due(&self, target: u8) -> bool {
-        (is_belt(target) && (!self.legacy_recipes || belt_interval(target) < BELT_TICKS))
-            || belt_pulse(self.tick)
-    }
-
     fn send_straight_first(&mut self, tile: usize, entering_flow: u8) -> bool {
         let cell = &self.cells[tile];
         let straight = cell.dir;
@@ -225,9 +185,6 @@ impl World {
         let Some((source, cargo)) = self.ready_source(tile, straight) else {
             return false;
         };
-        if matches!(source, Source::Machine(_)) && !self.machine_send_due(cell.kind) {
-            return false;
-        }
         self.send(source, tile, straight, cargo);
         true
     }
@@ -268,7 +225,6 @@ impl World {
                     match self.belt_destination(id, cargo.item) {
                         Some((target, flow)) if self.cells[target].kind != MERGER => {
                             if self.send_straight_first(target, flow) {
-                                // The straight item has taken this slot. A splitter can try its other exit.
                                 continue;
                             }
                             self.send(Source::Belt(id), target, flow, cargo);
@@ -295,9 +251,8 @@ impl World {
             if target == MERGER {
                 continue;
             }
-            // A fast entrance may receive on its own cadence. Ordinary direct
-            // device transfers and the tutorial retain the original beat.
-            if !self.machine_send_due(target) {
+            // Direct machine-to-machine handoff throttled to 6/s; belt handoff respects belt rate directly
+            if !is_belt(target) && self.tick % 5 != 0 {
                 continue;
             }
             if let Some(cargo) = self.machine_output(outlet.anchor) {
@@ -316,7 +271,7 @@ impl World {
         };
         if tile >= N
             || lane >= belt_lanes(self.cells[tile].kind)
-            || !(1..MATERIAL_ITEMS as i32).contains(&item)
+            || !(1..ITEMS as i32).contains(&item)
         {
             return -22;
         }
@@ -335,5 +290,41 @@ impl World {
         }
         self.stock[item as usize] += 1;
         1
+    }
+
+    pub fn append_cargo_view(&self, out: &mut Vec<i32>, location: usize) {
+        let cargo = self.cargo[location];
+        if cargo.item == 0 {
+            return;
+        }
+        wire::Cargo {
+            location: location as i32,
+            id: cargo.id,
+            item: cargo.item.into(),
+            identity: self.cells[location / 2].identity,
+            from: cargo.from,
+            since: cargo.since as i32,
+            until: cargo.ready as i32,
+            blocked: cargo.blocked.into(),
+        }
+        .append(out);
+    }
+
+    pub fn append_arrival_view(&self, out: &mut Vec<i32>, include: impl Fn(usize) -> bool) {
+        for arrival in &self.belt_arrivals {
+            if include(arrival.target as usize) {
+                wire::Arrival {
+                    origin: -1 - arrival.from,
+                    id: arrival.id,
+                    item: arrival.item.into(),
+                    target: arrival.target as i32,
+                    flow: arrival.flow.into(),
+                    since: arrival.tick as i32,
+                    until: (arrival.tick + BELT_ARRIVAL_TICKS) as i32,
+                    crossing: arrival.crossing.into(),
+                }
+                .append(out);
+            }
+        }
     }
 }

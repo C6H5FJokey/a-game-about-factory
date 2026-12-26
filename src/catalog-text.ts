@@ -1,19 +1,37 @@
 import { content } from './generated-content';
-import { onLanguageChange, t } from './i18n';
+import { t } from './i18n';
 
-export const ITEM: string[] = [];
-export const MACHINE: { name:string; detail:string }[] = [];
-export const ERRORS: Record<number,string> = {};
+export const ITEM = new Proxy<string[]>([], {
+  get(_target, prop) {
+    if (prop === 'length') return content.items.length;
+    const index = Number(prop);
+    const entry = Number.isInteger(index) ? content.items[index] : undefined;
+    return entry ? t(entry.nameKey) : '';
+  },
+});
 
-function refreshCatalogText() {
-  content.items.forEach((item, i) => { ITEM[i] = item ? t(item.nameKey) : ''; });
-  content.machines.forEach((machine, i) => { MACHINE[i] = {name:t(machine.nameKey),detail:t(machine.descriptionKey)}; });
-  for (let code=1;code<=29;code++) ERRORS[-code]=t('errors.'+code);
+export function itemDescription(item: number) {
+  const entry = content.items[item];
+  return entry ? t(entry.descriptionKey) : '';
 }
-refreshCatalogText();
-onLanguageChange(refreshCatalogText);
 
-export function itemDescription(item:number) {
-  const key=content.items[item]?.descriptionKey;
-  return key ? t(key) : '';
+export const MACHINE = new Proxy<{ name: string; detail: string }[]>([], {
+  get(_target, prop) {
+    if (prop === 'length') return content.machines.length;
+    const index = Number(prop);
+    const entry = Number.isInteger(index) ? content.machines[index] : undefined;
+    return entry ? { name: t(entry.nameKey), detail: t(entry.descriptionKey) } : { name: '', detail: '' };
+  },
+});
+
+export const ERRORS = new Proxy<Record<number, string>>({}, {
+  get(_target, prop) {
+    const code = Number(prop);
+    if (!Number.isInteger(code) || code >= 0) return undefined;
+    return t(`errors.${-code}`);
+  },
+});
+
+export function statusText(code: number) {
+  return t(`status.${code}`);
 }

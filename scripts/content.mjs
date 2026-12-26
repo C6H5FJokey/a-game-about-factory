@@ -5,14 +5,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const SIM_HZ = 30;
-const CONTENT_HZ = 20;
-const SAVE_VERSION = 14;
+const SAVE_VERSION = 20;
 const registryPath = resolve(root, 'data/registry.json');
 const protocolPath = resolve(root, 'data/protocol.json');
 const identifier = /^[a-z][a-z0-9-]{0,47}$/;
 const defaultLanguage = 'zh-CN';
-const fields = ['items', 'machines', 'recipes', 'locales', 'development'];
+const fileCategories = ['items', 'machines', 'recipes', 'progression', 'world', 'locales'];
 const keyPattern = /^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/;
+
 const problems = (at, message) => { throw new Error(`${at}: ${message}`); };
 const check = (condition, at, message) => { if (!condition) problems(at, message); };
 const object = (value, at) => {
@@ -25,6 +25,10 @@ const list = (value, at) => {
 };
 const integer = (value, min, max, at) => {
   check(Number.isInteger(value) && value >= min && value <= max, at, `expected an integer from ${min} to ${max}`);
+  return value;
+};
+const number = (value, min, max, at) => {
+  check(typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max, at, `expected a number from ${min} to ${max}`);
   return value;
 };
 const known = (key, map, at) => {
@@ -73,6 +77,7 @@ export function loadContent(configPath = process.env.DAYBREAK_CONTENT_CONFIG || 
       problems(location(path), error.message);
     }
   }
+
   const registry = read(registryPath);
   const protocol = object(read(protocolPath), 'data/protocol.json');
   for (const name of ['world', 'terminalWorld', 'denseWorld']) {
@@ -80,8 +85,7 @@ export function loadContent(configPath = process.env.DAYBREAK_CONTENT_CONFIG || 
     const geometry = object(protocol[name], path);
     integer(geometry.width, 1, 65_534, path + '.width');
     integer(geometry.height, 1, 65_534, path + '.height');
-    check(geometry.width * geometry.height <= Math.floor(2_147_483_647 / 2),
-      path, 'tile IDs, two transport lanes per tile and payment sites must fit signed 32-bit words');
+    check(geometry.width * geometry.height <= Math.floor(2_147_483_647 / 2), path, 'map tile count too large');
   }
   const snapshot = object(protocol.snapshot, 'protocol.snapshot');
   integer(snapshot.headerWords, 1, 2_147_483_647, 'protocol.snapshot.headerWords');
@@ -90,42 +94,44 @@ export function loadContent(configPath = process.env.DAYBREAK_CONTENT_CONFIG || 
   const viewFields = [...view.layoutFields, ...view.dynamicFields];
   check(viewFields.length === snapshot.cellWords && new Set(viewFields).size === snapshot.cellWords
     && viewFields.every(field => Number.isInteger(field) && field >= 0 && field < snapshot.cellWords),
-    'protocol.view', 'layout and dynamic fields must partition the full cell record');
+    'protocol.view', 'layout and dynamic fields must partition the cell record');
   check(new Set(view.sections).size === view.sections.length && view.sections.every(name => /^[A-Z][A-Za-z]+$/.test(name)),
     'protocol.view.sections', 'expected unique section names');
+
   const records = object(protocol.records, 'protocol.records');
   for (const [name, fields] of Object.entries(records)) {
     check(/^[A-Z][A-Za-z]+$/.test(name) && Array.isArray(fields) && fields.length > 0
       && new Set(fields).size === fields.length && fields.every(field => /^[a-z][A-Za-z]*$/.test(field) && field !== 'words'),
-    'protocol.records.' + name, 'expected a record with unique named fields');
+      'protocol.records.' + name, 'expected a record with unique named fields');
   }
   check(records.Cargo?.length === records.Arrival?.length
     && records.Cargo.includes('location') && records.Cargo.indexOf('location') === records.Arrival.indexOf('origin'),
-  'protocol.records.Transport', 'cargo and arrival rows share a stride and signed location column');
+    'protocol.records.Transport', 'cargo and arrival rows must share stride and location column');
+
   const opcodes = Object.entries(object(protocol.commands, 'protocol.commands'));
   const codes = new Set();
-  check(opcodes.length > 0, 'protocol.commands', 'at least one command is required');
   for (const [name, code] of opcodes) {
     check(/^[A-Z][A-Za-z0-9]*$/.test(name), 'protocol.commands', 'invalid command name ' + name);
     integer(code, 1, 2_147_483_647, 'protocol.commands.' + name);
     check(!codes.has(code), 'protocol.commands.' + name, 'duplicate command code ' + code);
     codes.add(code);
   }
+
   const itemRegistry = idMap(registry.items, 'data/registry.json.items');
   const machineRegistry = idMap(registry.machines, 'data/registry.json.machines');
   const itemCodes = [...itemRegistry.values()].sort((a, b) => a.code - b.code);
   const machineCodes = [...machineRegistry.values()].sort((a, b) => a.code - b.code);
-  check(itemCodes.length === 19 && itemCodes.every((item, i) => item.code === i + 1),
-    'data/registry.json.items', 'expected the 19 numeric IDs used by the current save format');
-  check(machineCodes.length === 35 && machineCodes.every((machine, i) => machine.code === i),
-    'data/registry.json.machines', 'expected the 35 numeric IDs used by the current save format');
+  check(itemCodes.length >= 1 && itemCodes.length <= 63 && itemCodes.every((item, i) => item.code === i + 1),
+    'data/registry.json.items', 'item codes must be contiguous 1..N (max 63)');
+  check(machineCodes.length >= 2 && machineCodes.length <= 64 && machineCodes.every((m, i) => m.code === i),
+    'data/registry.json.machines', 'machine codes must be contiguous 0..N-1 (max 64)');
+
   const config = object(read(absoluteConfig), location(absoluteConfig));
   const dataset = config.dataset;
   check(typeof dataset === 'string' && identifier.test(dataset), `${location(absoluteConfig)}.dataset`, 'invalid dataset ID');
   const sets = object(config.datasets, `${location(absoluteConfig)}.datasets`);
-  const selected = Object.hasOwn(sets, dataset) ? sets[dataset] : undefined;
   const profileAt = `${location(absoluteConfig)}.datasets.${dataset}`;
-  const profile = object(selected, profileAt);
+  const profile = object(Object.hasOwn(sets, dataset) ? sets[dataset] : undefined, profileAt);
   const version = integer(profile.version, 1, 2_147_483_647, `${profileAt}.version`);
   const defaults = object(profile.files, `${profileAt}.files`);
   const overrides = config.files === undefined ? {} : object(config.files, `${location(absoluteConfig)}.files`);
@@ -135,56 +141,44 @@ export function loadContent(configPath = process.env.DAYBREAK_CONTENT_CONFIG || 
     check(typeof value === 'string' && value.trim() && !/[\r\n]/.test(value), at, 'expected a file path');
     return resolve(dirname(absoluteConfig), value);
   }
-  for (const category of Object.keys(files)) check(fields.includes(category), profileAt, `unknown file category "${category}"`);
-  for (const category of fields.slice(0, 3)) sources[category] = pathFor(files[category], `${profileAt}.files.${category}`);
-  sources.development = files.development === undefined ? resolve(root, 'data/development.json')
-    : pathFor(files.development, `${profileAt}.files.development`);
+  for (const category of Object.keys(files)) check(fileCategories.includes(category), profileAt, `unknown file category "${category}"`);
+  for (const category of ['items', 'machines', 'recipes', 'progression', 'world']) {
+    sources[category] = pathFor(files[category], `${profileAt}.files.${category}`);
+  }
 
   const locales = {};
-  const localeFiles = { ...object(defaults.locales, `${profileAt}.files.locales`),
-    ...(overrides.locales === undefined ? {} : object(overrides.locales, `${location(absoluteConfig)}.files.locales`)) };
+  const localeFiles = {
+    ...object(defaults.locales, `${profileAt}.files.locales`),
+    ...(overrides.locales === undefined ? {} : object(overrides.locales, `${location(absoluteConfig)}.files.locales`)),
+  };
   check(Object.hasOwn(localeFiles, defaultLanguage), profileAt, `missing default locale "${defaultLanguage}"`);
   for (const [locale, file] of Object.entries(localeFiles)) {
     let language;
-    try { [language] = Intl.getCanonicalLocales(locale); } catch { /* Validated below. */ }
-    check(language === locale, profileAt, `invalid or non-canonical locale "${locale}"`);
+    try { [language] = Intl.getCanonicalLocales(locale); } catch { /* validated below */ }
+    check(language === locale, profileAt, `invalid locale "${locale}"`);
     const path = pathFor(file, `${profileAt}.files.locales.${locale}`);
     locales[locale] = {};
     for (const [key, message] of Object.entries(object(read(path), location(path)))) {
       const at = `${location(path)}.${key}`;
-      check(keyPattern.test(key) && !key.split('.').some(part => part === '__proto__' || part === 'constructor' || part === 'prototype'), at, 'invalid translation key');
+      check(keyPattern.test(key) && !key.split('.').some(p => ['__proto__', 'constructor', 'prototype'].includes(p)), at, 'invalid translation key');
       check(typeof message === 'string' && message.trim(), at, 'expected nonempty text');
       parameters(message, at);
       locales[locale][key] = message;
     }
   }
   const fallback = locales[defaultLanguage];
-  const required = [
-    'ui.language', 'ui.saveStatus', 'ui.archive', 'ui.archiveTitle', 'ui.archiveCompatibility', 'ui.close',
-    'ui.stock', 'ui.full', 'ui.individualStacks', 'ui.unavailable', 'ui.selectTool', 'ui.held', 'ui.input',
-    'ui.output', 'ui.module', 'ui.cargo', 'ui.display', 'ui.invalidSave', 'ui.invalidAutoSave',
-    'ui.sameContentRequired', 'tasks.make-miner.title',
-    'ui.developmentStationRequired', 'ui.submitDevelopment', 'ui.developmentSubmitted',
-    ...Array.from({ length:25 }, (_, i) => `errors.${i+1}`),
-  ];
-  for (const key of required) {
-    check(Object.hasOwn(fallback, key) && parameters(fallback[key], key) === '', `${defaultLanguage}.${key}`, 'expected a default translation without parameters');
-  }
-  const uiParameters = {
-    'ui.backpack': 'slots,used', 'ui.stackCapacity': 'limit', 'ui.slotLabel': 'count,item,role',
-    'ui.capacity': 'capacity,count', 'ui.received': 'count,item', 'ui.inserted': 'count,item', 'ui.installed': 'count,item',
-    'tasks.make-miner.progress_one': 'count,required', 'tasks.make-miner.progress_other': 'count,required',
-  };
-  for (const [key, expected] of Object.entries(uiParameters)) {
-    check(Object.hasOwn(fallback, key) && parameters(fallback[key], key) === expected, `${defaultLanguage}.${key}`, `expected interpolation parameters ${expected}`);
-  }
   for (const [locale, translations] of Object.entries(locales)) {
     if (locale === defaultLanguage) continue;
     for (const [key, message] of Object.entries(translations)) {
       check(Object.hasOwn(fallback, key), `${locale}.${key}`, 'translation has no default key');
-      check(parameters(message, key) === parameters(fallback[key], key), `${locale}.${key}`, 'interpolation parameters differ from the default language');
+      check(parameters(message, key) === parameters(fallback[key], key), `${locale}.${key}`, 'interpolation parameters mismatch');
     }
   }
+  for (let code = 1; code <= 32; code++) {
+    const key = `errors.${code}`;
+    check(Object.hasOwn(fallback, key) && parameters(fallback[key], key) === '', `${defaultLanguage}.${key}`, 'missing error translation');
+  }
+
   function text(row, prefix, at) {
     const nameKey = row.nameKey ?? `${prefix}.${row.id}.name`;
     const descriptionKey = row.descriptionKey ?? `${prefix}.${row.id}.description`;
@@ -194,6 +188,7 @@ export function loadContent(configPath = process.env.DAYBREAK_CONTENT_CONFIG || 
     }
     return { nameKey, descriptionKey };
   }
+
   function fixedIds(category, registryRows) {
     const at = location(sources[category]);
     const rows = idMap(read(sources[category]), at);
@@ -202,226 +197,396 @@ export function loadContent(configPath = process.env.DAYBREAK_CONTENT_CONFIG || 
       entry, row: known(entry.id, rows, at), at: `${at}.${entry.id}`,
     }));
   }
+
   function material(row, at, max) {
     object(row, at);
-    const { item, amount } = row;
-    const id = known(item, itemRegistry, `${at}.item`).code;
-    return { item: id, amount: integer(amount, 1, max, `${at}.amount`) };
+    const id = known(row.item, itemRegistry, `${at}.item`).code;
+    return { item: id, amount: integer(row.amount, 1, max, `${at}.amount`) };
   }
   function materials(rows, at, max, maxLength) {
     list(rows, at);
-    check(rows.length <= maxLength, at, `at most ${maxLength} distinct items are supported`);
+    check(rows.length <= maxLength, at, `at most ${maxLength} distinct items supported`);
     const parsed = rows.map((row, index) => material(row, `${at}[${index}]`, max));
-    check(new Set(parsed.map(row => row.item)).size === parsed.length, at, 'duplicate material');
+    check(new Set(parsed.map(r => r.item)).size === parsed.length, at, 'duplicate material');
     return parsed;
   }
+
+  // Items
   const items = [null, ...fixedIds('items', itemRegistry).map(({ entry, row, at }) => {
-    allowedFields(row, ['id','icon','nameKey','descriptionKey','stackLimit','tierOneStackLimit'], at);
-    const stackLimit = integer(row.stackLimit === undefined ? 100 : row.stackLimit, 1, 1_000_000, `${at}.stackLimit`);
-    const tierOneStackLimit = integer(row.tierOneStackLimit === undefined ? stackLimit : row.tierOneStackLimit, stackLimit, 1_000_000, `${at}.tierOneStackLimit`);
-    return { id: row.id, icon: known(row.icon, itemRegistry, `${at}.icon`).code, stackLimit, tierOneStackLimit, ...text(row, 'items', at) };
-  })];
-  const machines = fixedIds('machines', machineRegistry).map(({ entry, row, at }) => {
-    allowedFields(row, ['id','icon','nameKey','descriptionKey','materials','power','generation',
-      'batteryCapacity','batteryPower','span','beltInterval','beltRate','inputCapacity','outputCapacity',
-      'inputSlots','outputSlots','storageSlots','crateSlots','size','ports',
-      'nextMaterials','nextPower','nextSpan'], at);
-    for (const legacyField of ['inputCapacity','outputCapacity']) {
-      if (Object.hasOwn(row,legacyField)) integer(row[legacyField],0,24,`${at}.${legacyField}`);
+    allowedFields(row, ['id', 'icon', 'mineral', 'stackLimit', 'upgradedStackLimit', 'color', 'shape', 'moduleEffect', 'nameKey', 'descriptionKey'], at);
+    const stackLimit = integer(row.stackLimit ?? 100, 1, 1_000_000, `${at}.stackLimit`);
+    const upgradedStackLimit = integer(row.upgradedStackLimit ?? stackLimit, stackLimit, 1_000_000, `${at}.upgradedStackLimit`);
+    const color = list(row.color, `${at}.color`);
+    check(color.length === 3 && color.every(c => Number.isInteger(c) && c >= 0 && c <= 255), `${at}.color`, 'expected [r,g,b] 0..255');
+    const shape = integer(row.shape ?? 0, 0, 5, `${at}.shape`);
+    let moduleEffect = null;
+    if (row.moduleEffect !== undefined) {
+      const m = object(row.moduleEffect, `${at}.moduleEffect`);
+      allowedFields(m, ['speedBonusPct', 'powerPenaltyPct'], `${at}.moduleEffect`);
+      moduleEffect = {
+        speedBonusPct: integer(m.speedBonusPct, 1, 500, `${at}.moduleEffect.speedBonusPct`),
+        powerPenaltyPct: integer(m.powerPenaltyPct, 0, 500, `${at}.moduleEffect.powerPenaltyPct`),
+      };
     }
-    const [width, height] = list(row.size === undefined ? [1,1] : row.size, `${at}.size`);
-    if (row.size !== undefined) check(row.size.length === 2, `${at}.size`, 'expected [width, height]');
+    return {
+      id: row.id,
+      code: entry.code,
+      icon: row.icon,
+      mineral: Boolean(entry.mineral),
+      stackLimit,
+      upgradedStackLimit,
+      color,
+      shape,
+      moduleEffect,
+      ...text(row, 'items', at),
+    };
+  })];
+
+  // Machines
+  const machines = fixedIds('machines', machineRegistry).map(({ entry, row, at }) => {
+    allowedFields(row, [
+      'id', 'icon', 'category', 'unlockPhase', 'materials', 'size', 'ports',
+      'power', 'generation', 'batteryPower', 'batteryCapacity',
+      'powerRadius', 'wireSpan', 'speedMultiplierPct', 'moduleSlots', 'minerRatePerMin',
+      'beltTier', 'beltRate', 'laneCapacity',
+      'inputSlots', 'outputSlots', 'storageSlots', 'crateSlots',
+      'nameKey', 'descriptionKey',
+    ], at);
+    const category = row.category;
+    check(['none', 'extraction', 'processing', 'logistics', 'power', 'orbital'].includes(category), `${at}.category`, 'invalid category');
+    const unlockPhase = integer(row.unlockPhase ?? 0, 0, 4, `${at}.unlockPhase`);
+    const [width, height] = list(row.size ?? [1, 1], `${at}.size`);
+    check(row.size === undefined || row.size.length === 2, `${at}.size`, 'expected [width, height]');
     integer(width, 1, 8, `${at}.size[0]`);
     integer(height, 1, 8, `${at}.size[1]`);
-    const fixed = ['empty','transport','cable','freight-yard'].includes(entry.behavior);
-    const drillVariant = [2,3,4,27,28,29,33,34].includes(entry.code);
-    const canInput = ['depot','generator','station','freight-yard'].includes(entry.id) || entry.behavior === 'processing';
-    const canOutput = ['depot','freight-yard','industrial-miner','reinforced-miner'].includes(entry.id)
-      || ['processing','mining'].includes(entry.behavior);
-    check(!drillVariant || (row.size === undefined && row.ports === undefined), at,
-      'set drill geometry on industrial-miner or reinforced-miner');
-    check(!fixed || (width === 1 && height === 1 && row.ports === undefined), at, 'this infrastructure type uses its existing single-cell layout');
-    check((width === 1 && height === 1) || row.ports !== undefined, `${at}.ports`, 'declare ports for a multi-cell machine; use [] for no material ports');
+    const isSingleFixed = ['empty', 'transport'].includes(entry.behavior);
+    check(!isSingleFixed || (width === 1 && height === 1 && row.ports === undefined), at, 'transport/empty uses 1x1 layout');
+    check((width === 1 && height === 1) || row.ports !== undefined, `${at}.ports`, 'multi-tile machine must declare ports array');
+
     const edges = new Set();
     const ports = row.ports === undefined ? null : list(row.ports, `${at}.ports`).map((port, i) => {
-      const field = `${at}.ports[${i}]`;
-      object(port, field);
-      allowedFields(port, ['role','x','y','side','labelKey'], field);
-      integer(port.x, 0, width-1, `${field}.x`);
-      integer(port.y, 0, height-1, `${field}.y`);
-      check(port.role === 'input' || port.role === 'output', `${field}.role`, 'expected input or output');
-      check(port.role === 'input' ? canInput : canOutput, `${field}.role`,
-        'this machine has no material slot for that role');
-      const side = ['east','south','west','north'].indexOf(port.side);
-      check([port.x === width-1, port.y === height-1, port.x === 0, port.y === 0][side],
-        `${field}.side`, 'port must face out of the footprint');
+      const f = `${at}.ports[${i}]`;
+      object(port, f);
+      allowedFields(port, ['role', 'x', 'y', 'side'], f);
+      integer(port.x, 0, width - 1, `${f}.x`);
+      integer(port.y, 0, height - 1, `${f}.y`);
+      check(port.role === 'input' || port.role === 'output', `${f}.role`, 'expected input or output');
+      const side = ['east', 'south', 'west', 'north'].indexOf(port.side);
+      check(side >= 0 && [port.x === width - 1, port.y === height - 1, port.x === 0, port.y === 0][side],
+        `${f}.side`, 'port must face outward from footprint edge');
       const edge = `${port.role}:${port.x}:${port.y}:${side}`;
-      check(!edges.has(edge), field, 'duplicate port');
+      check(!edges.has(edge), f, 'duplicate port');
       edges.add(edge);
-      if (port.labelKey !== undefined) {
-        check(typeof port.labelKey === 'string' && Object.hasOwn(fallback, port.labelKey),
-          `${field}.labelKey`, 'missing default translation');
-        check(parameters(fallback[port.labelKey], field) === '', `${field}.labelKey`, 'port label cannot have parameters');
-      }
-      return {x:port.x, y:port.y, side, role:port.role, labelKey:port.labelKey ?? null};
+      return { x: port.x, y: port.y, side, role: port.role };
     });
-    ports?.sort((a,b) => a.y-b.y || a.x-b.x || a.side-b.side || a.role.localeCompare(b.role));
+
     const spec = {
-      id: row.id, icon: known(row.icon, machineRegistry, `${at}.icon`).code,
-      width, height, ports, canInput, canOutput, processing: entry.behavior === 'processing', ...text(row, 'machines', at),
+      id: row.id,
+      code: entry.code,
+      icon: row.icon,
+      behavior: entry.behavior,
+      category,
+      unlockPhase,
+      width,
+      height,
+      ports,
       materials: materials(row.materials, `${at}.materials`, 65535, itemRegistry.size),
-      nextMaterials: materials(row.nextMaterials ?? row.materials, `${at}.nextMaterials`, 65535, itemRegistry.size),
-      power: integer(row.power === undefined ? 0 : row.power, 0, 65535, `${at}.power`),
-      nextPower: integer(row.nextPower ?? row.power ?? 0, 0, 65535, `${at}.nextPower`),
-      generation: integer(row.generation === undefined ? 0 : row.generation, 0, 65535, `${at}.generation`),
-      batteryCapacity: integer(row.batteryCapacity === undefined ? 0 : row.batteryCapacity, 0, 10_000_000, `${at}.batteryCapacity`),
-      batteryPower: integer(row.batteryPower === undefined ? 0 : row.batteryPower, 0, 65535, `${at}.batteryPower`),
-      span: integer(row.span === undefined ? 1 : row.span, 1, 1904, `${at}.span`),
-      nextSpan: integer(row.nextSpan ?? row.span ?? 1, 1, 1904, `${at}.nextSpan`),
-      beltInterval: entry.behavior === 'transport' ? integer(row.beltInterval, 1, 200, `${at}.beltInterval`) : 0,
-      beltRate: entry.behavior === 'transport' ? integer(row.beltRate ?? 60, 1, 1800, `${at}.beltRate`) : 0,
-      inputSlots: integer(row.inputSlots ?? Number(canInput && !['depot','freight-yard'].includes(entry.id)), 0, 64, `${at}.inputSlots`),
-      outputSlots: integer(row.outputSlots ?? Number(canOutput && !['depot','freight-yard'].includes(entry.id)), 0, 64, `${at}.outputSlots`),
-      storageSlots: integer(row.storageSlots ?? ({depot:8,'freight-yard':4}[entry.id] ?? 0), 0, 64, `${at}.storageSlots`),
-      crateSlots: integer(row.crateSlots ?? (entry.id === 'freight-yard' ? 2 : 0), 0, 64, `${at}.crateSlots`),
+      power: integer(row.power ?? 0, 0, 65535, `${at}.power`),
+      generation: integer(row.generation ?? 0, 0, 65535, `${at}.generation`),
+      batteryPower: integer(row.batteryPower ?? 0, 0, 65535, `${at}.batteryPower`),
+      batteryCapacity: integer(row.batteryCapacity ?? 0, 0, 10_000_000, `${at}.batteryCapacity`),
+      powerRadius: integer(row.powerRadius ?? 0, 0, 32, `${at}.powerRadius`),
+      wireSpan: integer(row.wireSpan ?? 0, 0, 48, `${at}.wireSpan`),
+      speedMultiplierPct: integer(row.speedMultiplierPct ?? 100, 10, 1000, `${at}.speedMultiplierPct`),
+      moduleSlots: integer(row.moduleSlots ?? 0, 0, 4, `${at}.moduleSlots`),
+      minerRatePerMin: integer(row.minerRatePerMin ?? 0, 0, 3600, `${at}.minerRatePerMin`),
+      beltTier: integer(row.beltTier ?? 0, 0, 4, `${at}.beltTier`),
+      beltRate: entry.behavior === 'transport' ? integer(row.beltRate ?? 60, 1, 3600, `${at}.beltRate`) : 0,
+      laneCapacity: entry.behavior === 'transport' ? integer(row.laneCapacity ?? 1, 1, 4, `${at}.laneCapacity`) : 0,
+      inputSlots: integer(row.inputSlots ?? 0, 0, 64, `${at}.inputSlots`),
+      outputSlots: integer(row.outputSlots ?? 0, 0, 64, `${at}.outputSlots`),
+      storageSlots: integer(row.storageSlots ?? 0, 0, 64, `${at}.storageSlots`),
+      crateSlots: integer(row.crateSlots ?? 0, 0, 64, `${at}.crateSlots`),
+      processing: entry.behavior === 'processing',
+      ...text(row, 'machines', at),
     };
-    if (entry.code !== 0) check(spec.materials.length > 0, `${at}.materials`, 'a construction cost is required');
-    if (entry.code !== 0) check(spec.nextMaterials.length > 0, `${at}.nextMaterials`, 'a construction cost is required');
-    const tutorialItem = { 'simple-miner': 1, 'freight-yard': 4 }[row.id];
-    if (tutorialItem) check(spec.materials.length === 1 && spec.materials[0].item === tutorialItem, `${at}.materials`, 'this legacy building requires its original cost item');
-    if (entry.id === 'depot' || entry.id === 'freight-yard') check(spec.storageSlots > 0, at, 'storage needs at least one slot');
-    if (entry.id === 'freight-yard') check(spec.crateSlots > 0, at, 'a freight crate needs at least one slot');
+    if (!['empty', 'hub'].includes(entry.behavior)) {
+      check(spec.materials.length > 0, `${at}.materials`, 'buildable machine requires materials');
+    }
     return spec;
   });
+
+  // Recipes
   const rawRecipes = idMap(read(sources.recipes), location(sources.recipes));
-  const mineralIds = new Set(itemCodes.filter(item => item.mineral).map(item => item.code));
-  const recipes = [...rawRecipes.values()].sort((a, b) => a.id.localeCompare(b.id, 'en')).map(row => {
+  const recipes = [...rawRecipes.values()].map(row => {
     const at = `${location(sources.recipes)}.${row.id}`;
-    allowedFields(row, ['id','category','inputs','output','machines','byproducts','baseTicks','unlockStage','nameKey','descriptionKey','handcraft','modern'], at);
-    const inputs = materials(row.inputs, `${at}.inputs`, 24, 3).sort((a, b) => a.item - b.item);
-    check(['mining', 'mineral', 'part'].includes(row.category), `${at}.category`, 'unknown recipe category');
-    check(row.category === 'mining' ? inputs.length === 0 : inputs.length > 0, at, 'input count does not match recipe category');
-    check(inputs.some(input => mineralIds.has(input.item)) === (row.category === 'mineral'),
-      `${at}.inputs`, 'input materials do not match the recipe category');
+    allowedFields(row, ['id', 'inputs', 'output', 'ticks', 'machines', 'unlockPhase', 'handcraft', 'nameKey', 'descriptionKey'], at);
+    const inputs = materials(row.inputs, `${at}.inputs`, 64, 3);
+    check(inputs.length >= 1 && inputs.length <= 3, `${at}.inputs`, 'recipe requires 1..3 distinct inputs');
+    const output = material(row.output, `${at}.output`, 64);
+    check(!inputs.some(inp => inp.item === output.item), `${at}.output`, 'output must differ from inputs');
     const compatible = list(row.machines, `${at}.machines`).map(id => {
       const target = known(id, machineRegistry, `${at}.machines`);
-      const allowed = row.category === 'mining' ? target.behavior === 'mining' :
-        (target.id === 'kiln' && row.modern ? 'mineral-double' : target.processingClass) ===
-          `${row.category}-${['','single','double','triple'][inputs.length]}`;
-      check(allowed, `${at}.machines`, `"${id}" cannot execute ${row.category} recipes with ${inputs.length} inputs`);
+      check(target.behavior === 'processing', `${at}.machines`, `"${id}" is not a processing machine`);
       return target.code;
     }).sort((a, b) => a - b);
-    check(compatible.length > 0 && new Set(compatible).size === compatible.length, `${at}.machines`, 'expected distinct compatible machines');
-    const output = material(row.output, `${at}.output`, 24);
-    check(!inputs.some(input => input.item === output.item), `${at}.output`, 'output must differ from inputs');
-    const handcraft = row.handcraft === undefined ? null : object(row.handcraft, `${at}.handcraft`);
-    if (handcraft) allowedFields(handcraft, ['ticks','unlockStage','inputs'], `${at}.handcraft`);
-    const handInputs = handcraft ? materials(handcraft.inputs ?? row.inputs, `${at}.handcraft.inputs`, 24, 3) : [];
-    check(!handcraft || (handInputs.length > 0 && !handInputs.some(input => input.item === output.item)),
-      `${at}.handcraft.inputs`, 'handcraft requires materials distinct from the output');
-    return { id: row.id, key: digest(row.id).readUInt32LE() & 0x1fffffff,
-      category: row.category, inputs, output, machines: compatible, modern: row.modern === true,
-      handcraft: handcraft ? {
-        ticks: integer(handcraft.ticks, 1, 65535, `${at}.handcraft.ticks`),
-        unlockStage: integer(handcraft.unlockStage, 0, 22, `${at}.handcraft.unlockStage`),
-        inputs: handInputs,
-      } : null,
-      byproducts: materials(row.byproducts ?? [], `${at}.byproducts`, 24, itemRegistry.size),
-      baseTicks: integer(row.baseTicks, 1, 65535, `${at}.baseTicks`),
-      unlockStage: integer(row.unlockStage, 0, 22, `${at}.unlockStage`), ...text(row, 'recipes', at) };
+    check(compatible.length > 0 && new Set(compatible).size === compatible.length, `${at}.machines`, 'expected distinct processing machines');
+    const ticks = integer(row.ticks, 1, 65535, `${at}.ticks`);
+    const unlockPhase = integer(row.unlockPhase ?? 0, 0, 4, `${at}.unlockPhase`);
+    let handcraft = null;
+    if (row.handcraft !== undefined) {
+      const hc = object(row.handcraft, `${at}.handcraft`);
+      allowedFields(hc, ['ticks', 'unlockPhase', 'inputs'], `${at}.handcraft`);
+      const hInputs = hc.inputs ? materials(hc.inputs, `${at}.handcraft.inputs`, 64, 3) : inputs;
+      handcraft = {
+        ticks: integer(hc.ticks, 1, 65535, `${at}.handcraft.ticks`),
+        unlockPhase: integer(hc.unlockPhase ?? unlockPhase, 0, 4, `${at}.handcraft.unlockPhase`),
+        inputs: hInputs,
+      };
+    }
+    return {
+      id: row.id,
+      key: (digest(row.id).readUInt32LE() & 0x1fffffff) || 1,
+      inputs,
+      output,
+      ticks,
+      machines: compatible,
+      unlockPhase,
+      handcraft,
+      ...text(row, 'recipes', at),
+    };
   });
-  check(recipes.every(recipe => recipe.key > 0) && new Set(recipes.map(recipe => recipe.key)).size === recipes.length,
-    location(sources.recipes), 'recipe IDs must hash to distinct nonzero keys');
-  const fits = (row, slots) => Math.ceil(row.amount / items[row.item].stackLimit) <= slots;
-  const fitsRecipe = (recipe, machine) => fits(recipe.output, machine.outputSlots) &&
-    recipe.inputs.every(row => fits(row, machine.inputSlots));
-  for (const recipe of recipes) for (const code of recipe.machines) {
-    check(fitsRecipe(recipe, machines[code]),
-      recipe.id, 'recipe quantities exceed machine buffer capacity');
+  check(new Set(recipes.map(r => r.key)).size === recipes.length, location(sources.recipes), 'recipe hash collision');
+
+  // Progression
+  const progAt = location(sources.progression);
+  const rawProg = object(read(sources.progression), progAt);
+  allowedFields(rawProg, ['initial', 'phases'], progAt);
+  function parseLimits(value, at) {
+    const r = object(value, at);
+    allowedFields(r, ['slots', 'speed', 'minZoom', 'maxZoom', 'starterStock'], at);
+    const minZoom = integer(r.minZoom, 1, 64, `${at}.minZoom`);
+    return {
+      slots: integer(r.slots, 1, 256, `${at}.slots`),
+      speed: integer(r.speed, 1, 8, `${at}.speed`),
+      minZoom,
+      maxZoom: integer(r.maxZoom, minZoom, 256, `${at}.maxZoom`),
+    };
   }
-  for (const [id, amount] of [['mirror',3],['fuel',5],['core',6]]) {
-    check(fits({item:itemRegistry.get(id).code,amount},machines[13].inputSlots),
-      'station.inputSlots', `must fit the campaign reserve for ${id}`);
-  }
-  check(machines[9].inputSlots>0,'generator.inputSlots','the generator needs a fuel slot');
-  const recipeMap = new Map(recipes.map(row => [row.id, row]));
-  const activeRecipes = machineCodes.map(entry => {
-    if (!entry.legacyRecipe) return null;
-    const at = `${location(sources.recipes)}.${entry.legacyRecipe}`;
-    const recipe = known(entry.legacyRecipe, recipeMap, at);
-    const legacyInputs = materials(entry.legacyInputs, 'data/registry.json.legacyInputs', 24, 2).sort((a, b) => a.item - b.item);
-    const machine = machines[entry.code];
-    check(recipe.inputs.length === legacyInputs.length && recipe.inputs.every((row, i) => row.item === legacyInputs[i].item), at, 'the campaign recipe must retain its original input items');
-    check(recipe.output.item === itemRegistry.get(entry.output).code && recipe.byproducts.length === 0, at, 'the campaign recipe must retain its original output item');
-    check(fitsRecipe(recipe, machine) && legacyInputs.every(row=>fits(row,machine.inputSlots)), at, 'recipe quantities exceed machine buffer capacity');
-    return { ...recipe, legacyInputs, power: machine.power };
+  const initialLimits = parseLimits(rawProg.initial, `${progAt}.initial`);
+  const starterStock = materials(rawProg.initial.starterStock ?? [], `${progAt}.initial.starterStock`, 1000, itemRegistry.size);
+  const orbitalGoals = ['none', 'first-light', 'outer-cities', 'three-rounds'];
+  const phases = list(rawProg.phases, `${progAt}.phases`).map((value, i) => {
+    const at = `${progAt}.phases[${i}]`;
+    const r = object(value, at);
+    allowedFields(r, ['id', 'deliveries', 'orbitalGoal', 'limits', 'upgradeStacks', 'unlockRegions', 'nameKey', 'descriptionKey', 'hintKey', 'rewardKey'], at);
+    check(typeof r.id === 'string' && identifier.test(r.id), `${at}.id`, 'invalid phase ID');
+    const deliveries = materials(r.deliveries ?? [], `${at}.deliveries`, 1_000_000, 4);
+    const orbitalGoalIndex = orbitalGoals.indexOf(r.orbitalGoal ?? 'none');
+    check(orbitalGoalIndex >= 0, `${at}.orbitalGoal`, 'unknown orbitalGoal');
+    const limits = parseLimits(r.limits, `${at}.limits`);
+    for (const k of [r.nameKey, r.descriptionKey, r.hintKey, r.rewardKey]) {
+      check(typeof k === 'string' && Object.hasOwn(fallback, k), at, `missing translation "${k}"`);
+    }
+    return {
+      id: r.id,
+      deliveries,
+      orbitalGoal: r.orbitalGoal ?? 'none',
+      orbitalGoalCode: orbitalGoalIndex,
+      limits,
+      upgradeStacks: Boolean(r.upgradeStacks),
+      unlockRegions: Boolean(r.unlockRegions),
+      nameKey: r.nameKey,
+      descriptionKey: r.descriptionKey,
+      hintKey: r.hintKey,
+      rewardKey: r.rewardKey,
+    };
   });
-  check([...mineralIds].every(item=>fits({item,amount:activeRecipes[17].output.amount},machines[17].outputSlots)),
-    'simple-miner.outputSlots','the miner must fit one batch of any raw mineral');
-  const compatibleRecipes = machines.map((_, code) => recipes.flatMap((recipe, i) => recipe.machines.includes(code) ? [i] : []));
-  const mechanics = activeRecipes.map(recipe => recipe?.inputs ?? null);
-  const layouts = machines.flatMap(({id,width,height,ports}) => ports === null ? [] :
-    [{id,width,height,ports:ports.map(({x,y,side,role})=>[x,y,side,role])}]);
-  const legacyLayouts = layouts.filter(({id})=>machineRegistry.get(id).code<31);
-  const marker = digest({ dataset, version, itemCodes, machineCodes, mechanics, ...(layouts.length ? { layouts } : {}),
-    selectable:recipes.filter(recipe=>recipe.modern).map(({id,inputs,output,machines})=>({id,inputs,output,machines})) });
-  const legacyMarker = digest({ dataset, version, itemCodes:itemCodes.slice(0,9), machineCodes:machineCodes.slice(0,31),
-    mechanics:mechanics.slice(0,31), ...(legacyLayouts.length ? { layouts:legacyLayouts } : {}) });
-  const runtimeRecipes = recipes.map(recipe => ({
-    ...recipe, baseTicks: Math.ceil(recipe.baseTicks * SIM_HZ / CONTENT_HZ),
-  }));
-  const developmentAt = location(sources.development);
-  const rawDevelopment = object(read(sources.development), developmentAt);
-  allowedFields(rawDevelopment, ['initial','stages'], developmentAt);
-  function limits(value, at) {
-    const row = object(value, at);
-    allowedFields(row, ['slots','speed','minZoom','maxZoom'], at);
-    const speed = integer(row.speed, 1, 4, `${at}.speed`);
-    check([1,2,4].includes(speed), at, 'expected a supported speed limit');
-    const minZoom = integer(row.minZoom, 1, 64, `${at}.minZoom`);
-    return { slots:integer(row.slots, 1, 256, `${at}.slots`), speed, minZoom,
-      maxZoom:integer(row.maxZoom, minZoom, 256, `${at}.maxZoom`) };
-  }
-  const initial = limits(rawDevelopment.initial, `${developmentAt}.initial`);
-  const developmentStages = list(rawDevelopment.stages, `${developmentAt}.stages`);
-  check(developmentStages.length === 1, developmentAt, 'the current progression layout has one reward tier');
-  const stages = developmentStages.map((value, i) => {
-    const at = `${developmentAt}.stages[${i}]`;
-    const row = object(value, at);
-    allowedFields(row, ['id','minimumStage','requirements','limits','unlocks','nameKey','descriptionKey','rewardKey'], at);
-    check(typeof row.id === 'string' && identifier.test(row.id), at, 'invalid stage ID');
-    const requirements = materials(row.requirements, `${at}.requirements`, 65535, itemRegistry.size);
-    check(requirements.length > 0 && requirements.reduce((slots, {item,amount}) =>
-      slots + Math.ceil(amount/items[item].stackLimit), 0) <= initial.slots, at, 'delivery must fit in the initial backpack');
-    const unlocks = list(row.unlocks, `${at}.unlocks`).map(id => known(id,machineRegistry, `${at}.unlocks`).code);
-    check(unlocks.every(code=>[26,27,28,29,32,34].includes(code)) && new Set(unlocks).size === unlocks.length,
-      at, 'expected distinct advanced buildable devices');
-    check(typeof row.rewardKey === 'string' && Object.hasOwn(fallback,row.rewardKey) &&
-      parameters(fallback[row.rewardKey],row.rewardKey)==='minZoom,slots,speed',
-      at, 'expected reward translation parameters minZoom,slots,speed');
-    const upgraded = limits(row.limits,`${at}.limits`);
-    check(upgraded.slots>=initial.slots && upgraded.speed>=initial.speed &&
-      upgraded.minZoom<=initial.minZoom && upgraded.maxZoom>=initial.maxZoom, at, 'reward limits must preserve initial capabilities');
-    return { id:row.id, minimumStage:integer(row.minimumStage,11,22,`${at}.minimumStage`),
-      requirements, limits:upgraded, unlocks, rewardKey:row.rewardKey, ...text(row,'development',at) };
+  check(phases.length === 4, `${progAt}.phases`, 'expected 4 campaign phases');
+
+  // World
+  const worldAt = location(sources.world);
+  const rawWorld = object(read(sources.world), worldAt);
+  check(rawWorld.width === protocol.world.width && rawWorld.height === protocol.world.height, worldAt, 'world dimensions must match protocol.world');
+  const W = rawWorld.width, H = rawWorld.height;
+  const handMineMs = integer(rawWorld.handMineMs, 50, 5000, `${worldAt}.handMineMs`);
+  const hub = list(rawWorld.hub, `${worldAt}.hub`);
+  check(hub.length === 2, `${worldAt}.hub`, 'expected [x,y]');
+  integer(hub[0], 0, W - 3, `${worldAt}.hub[0]`);
+  integer(hub[1], 0, H - 3, `${worldAt}.hub[1]`);
+
+  const chasms = list(rawWorld.chasms, `${worldAt}.chasms`).map((c, i) => {
+    const a = `${worldAt}.chasms[${i}]`;
+    object(c, a);
+    return {
+      centerX: number(c.centerX, 0, W - 1, `${a}.centerX`),
+      halfWidth: number(c.halfWidth, 1, 10, `${a}.halfWidth`),
+      amplitude: number(c.amplitude, 0, 8, `${a}.amplitude`),
+      period: number(c.period, 4, 200, `${a}.period`),
+      phase: number(c.phase, -100, 100, `${a}.phase`),
+    };
   });
-  const development={initial,stages};
-  const signature = digest({ dataset, version, items, machines, recipes: runtimeRecipes, locales, development, SIM_HZ, CONTENT_HZ, protocol }).readUInt32LE();
-  const tagFor = hash => {
-    const tag = [version, ...Buffer.from(dataset), ...[0, 4, 8, 12].map(at => hash.readInt32LE(at))];
-    return [...tag,tag.length+1];
+  const ridges = list(rawWorld.ridges, `${worldAt}.ridges`).map((r, i) => {
+    const a = `${worldAt}.ridges[${i}]`;
+    object(r, a);
+    return {
+      x: integer(r.x, 0, W - 1, `${a}.x`),
+      y: integer(r.y, 0, H - 1, `${a}.y`),
+      w: integer(r.w, 1, W, `${a}.w`),
+      h: integer(r.h, 1, H, `${a}.h`),
+    };
+  });
+  const orePatches = list(rawWorld.orePatches, `${worldAt}.orePatches`).map((p, i) => {
+    const a = `${worldAt}.orePatches[${i}]`;
+    object(p, a);
+    const oreEntry = known(p.ore, itemRegistry, `${a}.ore`);
+    check(oreEntry.mineral, `${a}.ore`, 'ore patch must use a mineral item');
+    return {
+      ore: oreEntry.code,
+      x: integer(p.x, 0, W - 1, `${a}.x`),
+      y: integer(p.y, 0, H - 1, `${a}.y`),
+      w: integer(p.w, 1, 16, `${a}.w`),
+      h: integer(p.h, 1, 16, `${a}.h`),
+    };
+  });
+  const cities = list(rawWorld.cities, `${worldAt}.cities`).map((c, i) => {
+    const a = `${worldAt}.cities[${i}]`;
+    object(c, a);
+    check(typeof c.nameKey === 'string' && Object.hasOwn(fallback, c.nameKey), `${a}.nameKey`, 'missing city name translation');
+    const parseRect = (rect, ra) => {
+      if (!rect) return null;
+      object(rect, ra);
+      return {
+        x: integer(rect.x, 0, W - 1, `${ra}.x`),
+        y: integer(rect.y, 0, H - 1, `${ra}.y`),
+        w: integer(rect.w, 1, W, `${ra}.w`),
+        h: integer(rect.h, 1, H, `${ra}.h`),
+      };
+    };
+    const parsePt = (pt, pa) => {
+      if (!pt) return null;
+      list(pt, pa);
+      check(pt.length === 2, pa, 'expected [x,y]');
+      return [integer(pt[0], 0, W - 1, `${pa}[0]`), integer(pt[1], 0, H - 1, `${pa}[1]`)];
+    };
+    return {
+      id: c.id,
+      nameKey: c.nameKey,
+      skyline: parseRect(c.skyline, `${a}.skyline`),
+      stationPad: parsePt(c.stationPad, `${a}.stationPad`),
+      windowTicks: integer(c.windowTicks, 30, 36000, `${a}.windowTicks`),
+      windowGapTicks: integer(c.windowGapTicks, 30, 36000, `${a}.windowGapTicks`),
+      trackingPower: integer(c.trackingPower, 1, 10000, `${a}.trackingPower`),
+      coreIntervalTicks: integer(c.coreIntervalTicks, 1, 3600, `${a}.coreIntervalTicks`),
+      defaultSender: parsePt(c.defaultSender, `${a}.defaultSender`),
+      defaultReceiver: parsePt(c.defaultReceiver, `${a}.defaultReceiver`),
+      senderZone: parseRect(c.senderZone, `${a}.senderZone`),
+      receiverZone: parseRect(c.receiverZone, `${a}.receiverZone`),
+    };
+  });
+  check(cities.length === 3, `${worldAt}.cities`, 'expected 3 cities');
+
+  const freight = object(rawWorld.freight, `${worldAt}.freight`);
+  const orbit = object(rawWorld.orbit, `${worldAt}.orbit`);
+  const world = {
+    width: W,
+    height: H,
+    handMineMs,
+    hub: [hub[0], hub[1]],
+    regions: rawWorld.regions,
+    chasms,
+    ridges,
+    orePatches,
+    cities,
+    freight: {
+      headwayTicks: integer(freight.headwayTicks, 30, 36000, `${worldAt}.freight.headwayTicks`),
+      travelTicks: integer(freight.travelTicks, 10, 18000, `${worldAt}.freight.travelTicks`),
+    },
+    orbit: {
+      cycleTicks: integer(orbit.cycleTicks, 300, 108000, `${worldAt}.orbit.cycleTicks`),
+      warningTicks: integer(orbit.warningTicks, 30, 18000, `${worldAt}.orbit.warningTicks`),
+      launchTicks: integer(orbit.launchTicks, 30, 18000, `${worldAt}.orbit.launchTicks`),
+      launchMirrors: integer(orbit.launchMirrors, 1, 100, `${worldAt}.orbit.launchMirrors`),
+      launchCoal: integer(orbit.launchCoal, 1, 100, `${worldAt}.orbit.launchCoal`),
+      beamHalfWidth: integer(orbit.beamHalfWidth, 2, 64, `${worldAt}.orbit.beamHalfWidth`),
+    },
   };
+
+  // Precompute deterministic static terrain (0=Flat, 1=Chasm, 2=Ridge, 3=City, 4=StationPad, 5=Bridgehead) & ore grid
+  const terrainGrid = new Uint8Array(W * H);
+  const oreGrid = new Uint8Array(W * H);
+  // 1. Chasms
+  for (let y = 0; y < H; y++) {
+    for (const c of chasms) {
+      const cx = c.centerX + Math.sin(y / c.period * Math.PI * 2 + c.phase) * c.amplitude;
+      for (let x = Math.max(0, Math.floor(cx - c.halfWidth)); x <= Math.min(W - 1, Math.ceil(cx + c.halfWidth)); x++) {
+        if (Math.abs(x - cx) <= c.halfWidth + 0.35) terrainGrid[y * W + x] = 1;
+      }
+    }
+  }
+  // 2. Ridges
+  for (const r of ridges) {
+    for (let dy = 0; dy < r.h; dy++) for (let dx = 0; dx < r.w; dx++) {
+      const x = r.x + dx, y = r.y + dy;
+      if (x < W && y < H && terrainGrid[y * W + x] === 0) terrainGrid[y * W + x] = 2;
+    }
+  }
+  // 3. Cities, Station Pads, Bridgehead Zones
+  for (const city of cities) {
+    const s = city.skyline;
+    for (let dy = 0; dy < s.h; dy++) for (let dx = 0; dx < s.w; dx++) {
+      terrainGrid[(s.y + dy) * W + (s.x + dx)] = 3;
+    }
+    const [px, py] = city.stationPad;
+    for (let dy = 0; dy < 3; dy++) for (let dx = 0; dx < 3; dx++) {
+      terrainGrid[(py + dy) * W + (px + dx)] = 4;
+    }
+    for (const zone of [city.senderZone, city.receiverZone]) {
+      if (!zone) continue;
+      for (let dy = 0; dy < zone.h; dy++) for (let dx = 0; dx < zone.w; dx++) {
+        const idx = (zone.y + dy) * W + (zone.x + dx);
+        if (terrainGrid[idx] === 0) terrainGrid[idx] = 5;
+      }
+    }
+  }
+  // 4. Ensure Hub 3x3 is Flat
+  for (let dy = 0; dy < 3; dy++) for (let dx = 0; dx < 3; dx++) {
+    terrainGrid[(hub[1] + dy) * W + (hub[0] + dx)] = 0;
+  }
+  // 5. Ore Patches (ensure flat & non-overlapping)
+  for (const p of orePatches) {
+    for (let dy = 0; dy < p.h; dy++) for (let dx = 0; dx < p.w; dx++) {
+      const idx = (p.y + dy) * W + (p.x + dx);
+      check(terrainGrid[idx] === 0, `${worldAt}.orePatches`, `ore patch at (${p.x + dx},${p.y + dy}) overlaps special terrain`);
+      oreGrid[idx] = p.ore;
+    }
+  }
+
+  const progression = { initial: initialLimits, starterStock, phases };
+  const compatibleRecipes = machines.map((_, code) => recipes.flatMap((r, i) => r.machines.includes(code) ? [i] : []));
+  const marker = digest({ dataset, version, itemCodes, machineCodes, recipes, world: { width: W, height: H, hub } });
+  const signature = digest({ dataset, version, items, machines, recipes, progression, world, locales, SIM_HZ, SAVE_VERSION, protocol }).readUInt32LE();
+  const tag = [version, ...Buffer.from(dataset), ...[0, 4, 8, 12].map(at => marker.readInt32LE(at))];
+  tag.push(tag.length + 1);
   const saveIdentity = marker.toString('hex').slice(0, 32);
-  const legacySaveIdentity = legacyMarker.toString('hex').slice(0, 32);
-  return { frontend: { dataset, version, signature, saveIdentity, legacySaveIdentity, hz: SIM_HZ, contentHz: CONTENT_HZ,
-    items, machines, recipes: runtimeRecipes, compatibleRecipes, development, locales },
-    dependencies: [...dependencies], protocol, activeRecipes, tag:tagFor(marker), legacyTag:tagFor(legacyMarker) };
+
+  return {
+    frontend: {
+      dataset, version, signature, saveIdentity, hz: SIM_HZ, saveVersion: SAVE_VERSION,
+      items, machines, recipes, compatibleRecipes, progression, world, locales,
+    },
+    terrainGrid,
+    oreGrid,
+    dependencies: [...dependencies],
+    protocol,
+    tag,
+  };
 }
 
-function pairs(rows, size) {
-  const values = rows.map(({ item, amount }) => `(${item}, ${amount})`);
-  while (values.length < size) values.push('(0, 0)');
-  return `[${values.join(', ')}]`;
+function pairs(rows, fixedLen = 0) {
+  const vals = rows.map(({ item, amount }) => `(${item}, ${amount})`);
+  while (vals.length < fixedLen) vals.push('(0, 0)');
+  return `[${vals.join(', ')}]`;
 }
 
 function emitRustRecords(records) {
@@ -429,36 +594,50 @@ function emitRustRecords(records) {
   return Object.entries(records).map(([name, fields]) => {
     const names = fields.map(snake);
     return `    pub struct ${name} {
-${names.map(field => `        pub ${field}: i32,`).join('\n')}
+${names.map(f => `        pub ${f}: i32,`).join('\n')}
     }
     impl ${name} {
         pub const WORDS: usize = ${names.length};
-${names.map((field, index) => `        pub const ${field.toUpperCase()}: usize = ${index};`).join('\n')}
+${names.map((f, i) => `        pub const ${f.toUpperCase()}: usize = ${i};`).join('\n')}
         #[inline]
         pub fn append(self, out: &mut Vec<i32>) {
-            out.extend([${names.map(field => 'self.' + field).join(', ')}]);
+            out.extend([${names.map(f => 'self.' + f).join(', ')}]);
         }
     }`;
   }).join('\n');
 }
 
 export function emitRust(content) {
-  const { machines, items, recipes, signature, development } = content.frontend;
-  const { world, terminalWorld, denseWorld, snapshot, view, commands } = content.protocol;
+  const { items, machines, recipes, progression, world, signature } = content.frontend;
+  const { world: pw, terminalWorld, denseWorld, snapshot, view, commands } = content.protocol;
+  const itemCount = items.length;
+  const machineCount = machines.length;
+  const speedMod = items.find(i => i?.moduleEffect);
   const stackRow = key => `[0, ${items.slice(1).map(item => item[key]).join(', ')}]`;
-  const list = key => `[${machines.map(row => row[key]).join(', ')}]`;
-  const stage = development.stages[0];
-  const limits = ({slots,speed,minZoom,maxZoom}) =>
+  const mList = key => `[${machines.map(row => row[key]).join(', ')}]`;
+  const lim = ({ slots, speed, minZoom, maxZoom }) =>
     `crate::progression::Limits { slots: ${slots}, speed: ${speed}, min_zoom: ${minZoom}, max_zoom: ${maxZoom} }`;
-  return `// Generated by scripts/content.mjs.
+
+  // Compact RLE or direct byte slice for terrain & ore
+  const byteArr = arr => {
+    const lines = [];
+    for (let i = 0; i < arr.length; i += 32) {
+      lines.push('    ' + Array.from(arr.subarray(i, i + 32)).join(',') + ',');
+    }
+    return lines.join('\n');
+  };
+
+  return `// Generated by scripts/content.mjs (Daybreak 2.0)
 pub const HZ: u32 = ${SIM_HZ};
-pub const CONTENT_HZ: u32 = ${CONTENT_HZ};
 pub const SAVE_VERSION: i32 = ${SAVE_VERSION};
 pub const BUILD_SIGNATURE: u32 = ${signature};
+pub const ITEMS: usize = ${itemCount};
+pub const MAX_KIND: u8 = ${machineCount - 1};
+
 #[cfg(not(feature = "terminal-profile"))]
-pub const WORLD_WIDTH: usize = ${world.width};
+pub const WORLD_WIDTH: usize = ${pw.width};
 #[cfg(not(feature = "terminal-profile"))]
-pub const WORLD_HEIGHT: usize = ${world.height};
+pub const WORLD_HEIGHT: usize = ${pw.height};
 #[cfg(all(feature = "terminal-profile", not(feature = "dense-profile")))]
 pub const TERMINAL_WIDTH: usize = ${terminalWorld.width};
 #[cfg(all(feature = "terminal-profile", not(feature = "dense-profile")))]
@@ -467,12 +646,16 @@ pub const TERMINAL_HEIGHT: usize = ${terminalWorld.height};
 pub const TERMINAL_WIDTH: usize = ${denseWorld.width};
 #[cfg(feature = "dense-profile")]
 pub const TERMINAL_HEIGHT: usize = ${denseWorld.height};
+
 pub const SNAPSHOT_HEADER_WORDS: usize = ${snapshot.headerWords};
 pub const SNAPSHOT_CELL_WORDS: usize = ${snapshot.cellWords};
+
 #[allow(dead_code)]
 pub mod wire {
 ${emitRustRecords(content.protocol.records)}
 }
+
+#[allow(dead_code)]
 pub mod view {
     pub const BOUNDS_WORDS: usize = ${view.boundsWords};
     pub const WATCHED_TILES: usize = ${view.watchedTiles};
@@ -482,59 +665,107 @@ pub mod view {
     pub const SECTION_COUNT: usize = ${view.sections.length};
 ${view.sections.map((name, index) => `    pub const ${name.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase()}: usize = ${index};`).join('\n')}
 }
+
+#[allow(dead_code)]
 pub mod op {
 ${Object.entries(commands).map(([name, code]) =>
   `    pub const ${name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase()}: i32 = ${code};`).join('\n')}
 }
+
 pub const SAVE_DATA_TAG: &[i32] = &[${content.tag.join(', ')}];
-pub const LEGACY_SAVE_DATA_TAG: &[i32] = &[${content.legacyTag.join(', ')}];
-pub const DEVELOPMENT_LIMITS: [crate::progression::Limits; 2] = [${limits(development.initial)}, ${limits(stage.limits)}];
-pub const DEVELOPMENT_STAGE: crate::progression::DevelopmentStage = crate::progression::DevelopmentStage {
-    minimum_stage: ${stage.minimumStage},
-    requirements: &${pairs(stage.requirements, 0)},
-    unlocks: &[${stage.unlocks.join(', ')}],
-};
-pub const STACK_LIMITS: [[u32; ITEMS]; 2] = [${stackRow('stackLimit')}, ${stackRow('tierOneStackLimit')}];
+
+pub const STACK_LIMITS: [[u32; ITEMS]; 2] = [${stackRow('stackLimit')}, ${stackRow('upgradedStackLimit')}];
+pub const SPEED_MODULE_BONUS_PCT: u32 = ${speedMod?.moduleEffect?.speedBonusPct ?? 35};
+pub const SPEED_MODULE_POWER_PCT: u32 = ${speedMod?.moduleEffect?.powerPenaltyPct ?? 50};
+
+pub const STARTER_STOCK: &[(u8, u32)] = &${pairs(progression.starterStock)};
+pub const PHASE_LIMITS: [crate::progression::Limits; 5] = [
+    ${lim(progression.initial)},
+${progression.phases.map(p => `    ${lim(p.limits)},`).join('\n')}
+];
+pub const PHASES: [crate::progression::PhaseSpec; 4] = [
+${progression.phases.map(p => `    crate::progression::PhaseSpec {
+        deliveries: &${pairs(p.deliveries)},
+        orbital_goal: ${p.orbitalGoalCode},
+        upgrade_stacks: ${p.upgradeStacks},
+        unlock_regions: ${p.unlockRegions},
+    },`).join('\n')}
+];
+
 pub const BUILD_MATERIALS: [&[(u8, u32)]; MAX_KIND as usize + 1] = [
-${machines.map(row => `    &${pairs(row.materials, 0)},`).join('\n')}
+${machines.map(row => `    &${pairs(row.materials)},`).join('\n')}
 ];
-pub const NEXT_BUILD_MATERIALS: [&[(u8, u32)]; MAX_KIND as usize + 1] = [
-${machines.map(row => `    &${pairs(row.nextMaterials, 0)},`).join('\n')}
-];
-pub const RECIPE_DATA: [Option<Recipe>; MAX_KIND as usize + 1] = [
-${content.activeRecipes.map(recipe => recipe ? `    Some(Recipe { input: ${pairs(recipe.inputs, 3)}, output: ${recipe.output.item}, amount: ${recipe.output.amount}, ticks: simulation_ticks(${recipe.baseTicks}), power: ${recipe.power} }),` : '    None,').join('\n')}
-];
-pub const LEGACY_RECIPE_INPUTS: [[(u8, u16); 3]; MAX_KIND as usize + 1] = [
-${content.activeRecipes.map(recipe => `    ${pairs(recipe?.legacyInputs ?? [], 3)},`).join('\n')}
-];
-pub const MACHINE_POWER: [u16; MAX_KIND as usize + 1] = ${list('nextPower')};
-pub const PROCESSING: [bool; MAX_KIND as usize + 1] = [${machines.map(row => row.processing).join(', ')}];
-pub const RECIPES: &[RecipeSpec] = &[
-${recipes.map(recipe => `    RecipeSpec { key: ${recipe.key}, modern: ${recipe.modern}, recipe: Recipe { input: ${pairs(recipe.inputs, 3)}, output: ${recipe.output.item}, amount: ${recipe.output.amount}, ticks: ${recipe.baseTicks}, power: 0 }, machines: &[${recipe.machines.join(', ')}], unlock: ${recipe.unlockStage}, handcraft: ${recipe.handcraft ?
-  `Some(HandRecipe { input: ${pairs(recipe.handcraft.inputs, 3)}, ticks: ${recipe.handcraft.ticks}, unlock: ${recipe.handcraft.unlockStage} })` : 'None'} },`).join('\n')}
-];
-pub const INPUT_SLOTS: [u32; MAX_KIND as usize + 1] = ${list('inputSlots')};
-pub const OUTPUT_SLOTS: [u32; MAX_KIND as usize + 1] = ${list('outputSlots')};
-pub const STORAGE_SLOTS: [u32; MAX_KIND as usize + 1] = ${list('storageSlots')};
-pub const CRATE_SLOTS: u32 = ${machines[19].crateSlots};
-pub const BELT_INTERVAL: [u32; MAX_KIND as usize + 1] = ${list('beltInterval')};
-pub const BELT_RATE: [u32; MAX_KIND as usize + 1] = ${list('beltRate')};
+pub const UNLOCK_PHASE: [u8; MAX_KIND as usize + 1] = ${mList('unlockPhase')};
+pub const MACHINE_POWER: [u16; MAX_KIND as usize + 1] = ${mList('power')};
+pub const MACHINE_GENERATION: [u16; MAX_KIND as usize + 1] = ${mList('generation')};
+pub const MACHINE_BATTERY_POWER: [u16; MAX_KIND as usize + 1] = ${mList('batteryPower')};
+pub const MACHINE_BATTERY_CAPACITY: [u32; MAX_KIND as usize + 1] = ${mList('batteryCapacity')};
+pub const POWER_RADIUS: [u8; MAX_KIND as usize + 1] = ${mList('powerRadius')};
+pub const WIRE_SPAN: [u8; MAX_KIND as usize + 1] = ${mList('wireSpan')};
+pub const SPEED_MULTIPLIER_PCT: [u16; MAX_KIND as usize + 1] = ${mList('speedMultiplierPct')};
+pub const MODULE_SLOTS: [u8; MAX_KIND as usize + 1] = ${mList('moduleSlots')};
+pub const MINER_RATE: [u16; MAX_KIND as usize + 1] = ${mList('minerRatePerMin')};
+pub const PROCESSING: [bool; MAX_KIND as usize + 1] = [${machines.map(r => r.processing).join(', ')}];
+pub const INPUT_SLOTS: [u32; MAX_KIND as usize + 1] = ${mList('inputSlots')};
+pub const OUTPUT_SLOTS: [u32; MAX_KIND as usize + 1] = ${mList('outputSlots')};
+pub const STORAGE_SLOTS: [u32; MAX_KIND as usize + 1] = ${mList('storageSlots')};
+pub const CRATE_SLOTS: u32 = ${machines.find(m => m.behavior === 'freight-yard')?.crateSlots ?? 6};
+pub const BELT_TIER: [u8; MAX_KIND as usize + 1] = ${mList('beltTier')};
+pub const BELT_RATE: [u32; MAX_KIND as usize + 1] = ${mList('beltRate')};
+pub const LANE_CAPACITY: [u8; MAX_KIND as usize + 1] = ${mList('laneCapacity')};
 pub const FOOTPRINT_SIZES: [(u8, u8); MAX_KIND as usize + 1] = [
 ${machines.map(row => `    (${row.width}, ${row.height}),`).join('\n')}
 ];
 pub const MATERIAL_PORTS: [Option<&[Port]>; MAX_KIND as usize + 1] = [
-${machines.map(row => row.ports === null ? '    None,' : `    Some(&[${row.ports.map(port =>
-  `Port { x: ${port.x}, y: ${port.y}, side: ${port.side}, output: ${port.role === 'output'} }`).join(', ')}]),`).join('\n')}
+${machines.map(row => row.ports === null ? '    None,' : `    Some(&[${row.ports.map(p =>
+  `Port { x: ${p.x}, y: ${p.y}, side: ${p.side}, output: ${p.role === 'output'} }`).join(', ')}]),`).join('\n')}
 ];
-pub const CABLE_SPAN: u32 = ${machines[21].span};
-pub const NEXT_CABLE_SPAN: u32 = ${machines[21].nextSpan};
-pub const GENERATOR_POWER: u16 = ${machines[9].generation};
-pub const SOLAR_POWER: u16 = ${machines[11].generation};
-pub const LAUNCH_POWER: u16 = ${machines[13].power};
-pub const LINE_COST: u32 = ${machines[19].materials[0].amount};
-pub const BATTERY_CAPACITY: u32 = simulation_ticks(${machines[10].batteryCapacity});
-pub const BATTERY_POWER: u16 = ${machines[10].batteryPower};
-pub const MINER_TICKS: u32 = simulation_ticks(${content.activeRecipes[17].baseTicks});
+
+pub const RECIPES: &[RecipeSpec] = &[
+${recipes.map(r => `    RecipeSpec {
+        key: ${r.key},
+        recipe: Recipe { input: ${pairs(r.inputs, 3)}, output: ${r.output.item}, amount: ${r.output.amount}, ticks: ${r.ticks}, power: 0 },
+        machines: &[${r.machines.join(', ')}],
+        unlock_phase: ${r.unlockPhase},
+        handcraft: ${r.handcraft ? `Some(HandRecipe { input: ${pairs(r.handcraft.inputs, 3)}, ticks: ${r.handcraft.ticks}, unlock_phase: ${r.handcraft.unlockPhase} })` : 'None'},
+    },`).join('\n')}
+];
+
+pub const HUB_X: usize = ${world.hub[0]};
+pub const HUB_Y: usize = ${world.hub[1]};
+pub const DAWNPORT_LEFT: usize = ${world.regions.dawnport.left};
+pub const DAWNPORT_RIGHT: usize = ${world.regions.dawnport.right};
+pub const EAST_LEFT: usize = ${world.regions.eastValley.left};
+pub const WEST_RIGHT: usize = ${world.regions.westHighland.right};
+
+pub const STATION_PADS: [(usize, usize); 3] = [
+${world.cities.map(c => `    (${c.stationPad[0]}, ${c.stationPad[1]}),`).join('\n')}
+];
+pub const CITY_WINDOW_TICKS: [u32; 3] = [${world.cities.map(c => c.windowTicks).join(', ')}];
+pub const CITY_WINDOW_GAP: [u32; 3] = [${world.cities.map(c => c.windowGapTicks).join(', ')}];
+pub const CITY_TRACKING_POWER: [u32; 3] = [${world.cities.map(c => c.trackingPower).join(', ')}];
+pub const CITY_CORE_INTERVAL: [u32; 3] = [${world.cities.map(c => c.coreIntervalTicks).join(', ')}];
+pub const SENDER_ZONES: [(usize, usize, usize, usize); 2] = [
+${world.cities.slice(1).map(c => `    (${c.senderZone.x}, ${c.senderZone.y}, ${c.senderZone.x + c.senderZone.w}, ${c.senderZone.y + c.senderZone.h}),`).join('\n')}
+];
+pub const RECEIVER_ZONES: [(usize, usize, usize, usize); 2] = [
+${world.cities.slice(1).map(c => `    (${c.receiverZone.x}, ${c.receiverZone.y}, ${c.receiverZone.x + c.receiverZone.w}, ${c.receiverZone.y + c.receiverZone.h}),`).join('\n')}
+];
+pub const HEADWAY_TICKS: u32 = ${world.freight.headwayTicks};
+pub const TRAVEL_TICKS: u32 = ${world.freight.travelTicks};
+pub const ORBIT_CYCLE_TICKS: u32 = ${world.orbit.cycleTicks};
+pub const ORBIT_WARNING_TICKS: u32 = ${world.orbit.warningTicks};
+pub const LAUNCH_TICKS: u32 = ${world.orbit.launchTicks};
+pub const LAUNCH_MIRRORS: u32 = ${world.orbit.launchMirrors};
+pub const LAUNCH_COAL: u32 = ${world.orbit.launchCoal};
+pub const BEAM_HALF_WIDTH: i32 = ${world.orbit.beamHalfWidth};
+
+pub const STATIC_TERRAIN: &[u8] = &[
+${byteArr(content.terrainGrid)}
+];
+pub const STATIC_ORE: &[u8] = &[
+${byteArr(content.oreGrid)}
+];
 `;
 }
 
@@ -548,35 +779,29 @@ function write(path, data) {
 async function verifyWasm(content, target) {
   const { instance } = await WebAssembly.instantiate(readFileSync(target));
   const sim = instance.exports;
-  check((sim.content_signature() >>> 0) === content.frontend.signature, target, 'Wasm was generated for a different dataset');
-  check(sim.tick_rate() === content.frontend.hz, target, 'Wasm uses a different simulation clock');
+  check((sim.content_signature() >>> 0) === content.frontend.signature, target, 'Wasm signature mismatch');
+  check(sim.tick_rate() === content.frontend.hz, target, 'Wasm tick rate mismatch');
   const { world, snapshot, view: scoped } = content.protocol;
-  check(sim.world_width() === world.width && sim.world_height() === world.height,
-    target, 'Wasm uses a different map size');
+  check(sim.world_width() === world.width && sim.world_height() === world.height, target, 'Wasm map size mismatch');
   sim.step(1);
-  const words = sim.snapshot();
-  const view = new Int32Array(sim.memory.buffer, sim.output_ptr(), words);
-  check(view[0] === 1 && view[words - 1] >= snapshot.headerWords + world.width * world.height * snapshot.cellWords,
-    target, 'Wasm returned an incompatible snapshot');
   const layoutWords = sim.snapshot_layout(0, 0, 0);
   const layout = new Int32Array(sim.memory.buffer, sim.output_ptr(), layoutWords);
-  const layoutCells = scoped.layoutHeaderWords + world.width * world.height * scoped.layoutFields.length;
-  check(layoutWords >= layoutCells && (layoutWords - layoutCells) % 3 === 0
-    && sim.snapshot_layout(layout[0], layout[1], 1) === 0, target, 'Wasm returned an incompatible or redundant layout');
-  const frameWords = sim.snapshot_view(0, 0, 2, 2, -1, -1, -1, -1);
+  check(layoutWords >= scoped.layoutHeaderWords + world.width * world.height * scoped.layoutFields.length, target, 'Invalid layout');
+  check(sim.snapshot_layout(layout[0], layout[1], 1) === 0, target, 'Redundant layout not skipped');
+  const frameWords = sim.snapshot_view(0, 0, 4, 4, -1, -1, -1, -1);
   const frame = new Int32Array(sim.memory.buffer, sim.output_ptr(), frameWords);
   const directory = snapshot.headerWords + scoped.boundsWords;
   const end = directory + scoped.sections.length;
-  check(frame[0] === 1 && frame[directory] === end + 1 + 4 * scoped.dynamicFields.length
-    && frame[end] === frameWords, target, 'Wasm returned an incompatible viewport snapshot');
+  check(frame[0] === 1 && frame[directory] === end + 1 + 16 * scoped.dynamicFields.length && frame[end] === frameWords,
+    target, 'Incompatible viewport snapshot');
   const length = sim.save();
   const saved = new Int32Array(sim.memory.buffer, sim.output_ptr(), length).slice();
   check(saved[0] === SAVE_VERSION && saved.length > content.tag.length
-    && content.tag.every((word, i) => word === saved[length-content.tag.length+i]), target, 'generated save tag does not match the dataset');
-  const pointer = sim.reserve_input(length);
-  new Int32Array(sim.memory.buffer, pointer, length).set(saved);
-  check(sim.restore(length) === 1, target, 'generated save did not round-trip');
-  console.log(`Static Wasm verified for ${content.frontend.dataset} v${content.frontend.version}`);
+    && content.tag.every((w, i) => w === saved[length - content.tag.length + i]), target, 'Save tag mismatch');
+  const ptr = sim.reserve_input(length);
+  new Int32Array(sim.memory.buffer, ptr, length).set(saved);
+  check(sim.restore(length) === 1, target, 'Save round-trip failed');
+  console.log(`Static Wasm verified for ${content.frontend.dataset} v${content.frontend.version} (Daybreak 2.0)`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -585,11 +810,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const [mode, target] = process.argv.slice(2);
     if (mode === '--rust' && target) {
       write(resolve(target), emitRust(content));
-      for (const dependency of content.dependencies) console.log(`cargo:rerun-if-changed=${dependency}`);
+      for (const dep of content.dependencies) console.log(`cargo:rerun-if-changed=${dep}`);
     } else if (mode === '--frontend') {
       const { world, terminalWorld, denseWorld, snapshot, view, commands } = content.protocol;
-      write(resolve(root, 'src/generated-content.ts'), `// Generated by scripts/content.mjs.
+      write(resolve(root, 'src/generated-content.ts'), `// Generated by scripts/content.mjs (Daybreak 2.0)
 export const SIM_HZ = ${SIM_HZ};
+export const SAVE_VERSION = ${SAVE_VERSION};
 export const WORLD_WIDTH = ${world.width}, WORLD_HEIGHT = ${world.height};
 export const TERMINAL_WIDTH = ${terminalWorld.width}, TERMINAL_HEIGHT = ${terminalWorld.height};
 export const DENSE_WIDTH = ${denseWorld.width}, DENSE_HEIGHT = ${denseWorld.height};
@@ -599,7 +825,7 @@ export const VIEW_LAYOUT_FIELDS = ${JSON.stringify(view.layoutFields)}, VIEW_DYN
 export const VIEW_SECTION_COUNT = ${view.sections.length};
 export const VIEW_SECTION_NAMES = ${JSON.stringify(view.sections)} as const;
 ${Object.entries(content.protocol.records).map(([name, fields]) =>
-  `export const ${name}Record = ${JSON.stringify(Object.fromEntries([['words', fields.length],...fields.map((field,i)=>[field,i])]))} as const;`).join('\n')}
+  `export const ${name}Record = ${JSON.stringify(Object.fromEntries([['words', fields.length], ...fields.map((f, i) => [f, i])]))} as const;`).join('\n')}
 export const enum ViewSection {
 ${view.sections.map(name => `  ${name},`).join('\n')}
 }

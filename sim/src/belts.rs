@@ -4,7 +4,6 @@ use crate::catalog::*;
 use crate::footprints::Outlet;
 use crate::world::Cell;
 
-pub const RETIRED_SOURCE: u32 = N as u32 + 1;
 pub const NODES: usize = N * 2;
 pub const fn node(tile: usize, lane: usize) -> usize {
     tile * 2 + lane
@@ -13,7 +12,6 @@ pub const fn node(tile: usize, lane: usize) -> usize {
 #[derive(Clone, Copy, Default)]
 pub struct Cargo {
     pub item: u8,
-    pub source: u32,
     pub id: i32,
     pub offset: u32,
     pub from: i32,
@@ -26,7 +24,6 @@ pub struct Segment {
     pub nodes: Vec<usize>,
     pub queue: VecDeque<Cargo>,
     pub exits: [Option<u8>; 2],
-    pub interval: u32,
     pub rate: u32,
     pub next_entry: u32,
     pub next_exit: u32,
@@ -42,7 +39,7 @@ impl Segment {
         cargo.offset = 0;
         cargo.from = from as i32;
         cargo.since = tick;
-        cargo.ready = belt_deadline(tick, self.interval, self.rate);
+        cargo.ready = belt_deadline(tick, self.rate);
         cargo.blocked = false;
         self.queue.push_back(cargo);
         self.next_entry = cargo.ready;
@@ -59,7 +56,7 @@ impl Segment {
 
     pub fn depart(&mut self, tick: u32) {
         self.queue.pop_front();
-        self.next_exit = belt_deadline(tick, self.interval, self.rate);
+        self.next_exit = belt_deadline(tick, self.rate);
         self.next_motion = self.next_motion.min(tick);
     }
 
@@ -75,7 +72,7 @@ impl Segment {
                 if cargo.ready <= tick {
                     cargo.from = self.nodes[current] as i32;
                     cargo.since = tick;
-                    cargo.ready = belt_deadline(tick, self.interval, self.rate);
+                    cargo.ready = belt_deadline(tick, self.rate);
                     current += 1;
                     cargo.offset = current as u32;
                     cargo.blocked = false;
@@ -122,7 +119,6 @@ impl Belts {
         cargo: &[Cargo],
         previous: Option<&Self>,
         outlets: &[Outlet],
-        legacy: bool,
     ) -> Self {
         let mut segment_at = vec![None; NODES];
         let mut incoming = vec![0u8; NODES];
@@ -192,8 +188,7 @@ impl Belts {
                 nodes,
                 queue,
                 exits: belt_outputs(tail.kind, tail.dir, end % 2),
-                interval: belt_interval(kind),
-                rate: if legacy { 0 } else { BELT_RATE[kind as usize] },
+                rate: BELT_RATE[kind as usize],
                 next_entry: old.map_or(0, |s| s.next_entry),
                 next_exit: old.map_or(0, |s| s.next_exit),
                 next_motion: 0,

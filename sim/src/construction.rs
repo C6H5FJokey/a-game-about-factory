@@ -24,12 +24,9 @@ struct Payment {
 impl Payment {
     fn withdraw(self, world: &mut World) {
         for (tile, item, amount) in self.withdrawals {
+            let stack = world.progression.stack_limit(item);
             let warehouse = &mut world.cells[tile];
-            warehouse.set_material(
-                item,
-                warehouse.inv[item as usize] - amount,
-                world.progression.stack_limit(item),
-            );
+            warehouse.set_material(item, warehouse.inv[item as usize] - amount, stack);
         }
     }
 }
@@ -39,7 +36,6 @@ fn has_output(kind: u8, dir: u8, flow: u8) -> bool {
 }
 
 impl World {
-    // Use the backpack first, then nearby warehouses with tile order as a tie-break.
     fn plan_construction_payment(&self, anchor: usize, mut cost: [u32; ITEMS]) -> (Payment, bool) {
         let mut payment = Payment {
             backpack: self.stock,
@@ -83,22 +79,192 @@ impl World {
         (payment, false)
     }
 
-    fn construction_payment(&self, anchor: usize, cost: [u32; ITEMS]) -> Option<Payment> {
-        let (payment, complete) = self.plan_construction_payment(anchor, cost);
-        complete.then_some(payment)
-    }
-
-    pub fn spend_construction(&mut self, anchor: usize, materials: &[(u8, u32)]) -> bool {
-        let mut cost = [0; ITEMS];
-        for &(item, amount) in materials {
+    pub fn spend_construction(&mut self, anchor: usize, mats: &[(u8, u32)]) -> bool {
+        let mut cost = [0u32; ITEMS];
+        for &(item, amount) in mats {
             cost[item as usize] += amount;
         }
-        let Some(payment) = self.construction_payment(anchor, cost) else {
+        let (payment, ok) = self.plan_construction_payment(anchor, cost);
+        if !ok {
             return false;
-        };
+        }
         self.stock = payment.backpack;
         payment.withdraw(self);
         true
+    }
+
+    pub fn place(&mut self, tile: usize, kind_i: i32, dir_i: i32) -> i32 {
+        if !(1..=MAX_KIND as i32).contains(&kind_i) || !(0..4).contains(&dir_i) || tile >= N {
+            return -1;
+        }
+        let kind = kind_i as u8;
+        let dir = dir_i as u8;
+        if !self.unlocked(kind) {
+            return -6;
+        }
+        if is_belt(kind) {
+            return self.build_transports(self.layout_revision, &[tile as i32, kind_i, dir_i]);
+        }
+        if let Err(err) = self.validate_footprint(tile, kind, dir, None) {
+            return err;
+        }
+        let mats = materials(kind);
+        if !self.spend_construction(tile, mats) {
+            return -4;
+        }
+        let mining_ore = if is_miner(kind) {
+            self.detect_miner_ore(tile, kind, dir).unwrap_or(0)
+        } else {
+            0
+        };
+        // Auto-select the first unlocked recipe for convenience when placing a processing machine?
+        // Leave unselected (0) OR auto-select when only 1 unlocked recipe exists!
+        // Keeping 0 makes recipe selection explicit & clear, while inspector shows an immediate big "Select Recipe" card!
+        self.materialize();
+        self.install(
+            tile,
+            Cell {
+                kind,
+                mining_ore,
+                dir,
+                ..Cell::default()
+            },
+        );
+        self.ground.record_device(tile, mats);
+        self.rebuild();
+        1
+    }
+
+    pub fn remove(&mut self, clicked: usize) -> i32 {
+        if clicked >= N {
+            return -1;
+        }
+        let Some(anchor) = self.footprints.owner(clicked) else {
+            return -1;
+        };
+        let cell = self.cells[anchor];
+        if cell.kind == EMPTY {
+            return -1;
+        }
+        if cell.kind == HUB {
+            return -31;
+        }
+        self.materialize();
+        let mut returned = cell.inv;
+        // Return in-progress consumed recipe inputs if any
+        if cell.progress > 0 {
+            if let Some(r) = self.recipe_at(anchor) {
+                for (item, count) in r.input {
+                    if item > 0 && count > 0 {
+                        returned[item as usize] += u32::from(count);
+                    }
+                }
+            }
+        }
+        // Return cargo on belt tile
+        if is_belt(cell.kind) {
+            for lane in 0..belt_lanes(cell.kind) {
+                let c = self.cargo[node(anchor, lane)];
+                if c.item > 0 {
+                    returned[c.item as usize] += 1;
+                }
+            }
+        }
+        if let Err(err) = self.settle_removals(self.stock, [(anchor, returned)]) {
+            return err;
+        }
+        let was_belt = is_belt(cell.kind);
+        if was_belt {
+            for lane in 0..belt_lanes(cell.kind) {
+                self.cargo[node(anchor, lane)] = Cargo::default();
+            }
+            self.cells[anchor] = Cell::default();
+            self.footprints.set_transport(anchor, false);
+            self.rebuild_transport_layout();
+        } else {
+            self.cells[anchor] = Cell::default();
+            self.rebuild();
+        }
+        1
+    }
+
+    pub fn remove_area(&mut self, tile_a: usize, tile_b: usize) -> i32 {
+        if tile_a >= N || tile_b >= N {
+            return -1;
+        }
+        let (ax, ay) = (tile_a % W, tile_a / W);
+        let (bx, by) = (tile_b % W, tile_b / W);
+        let (x0, x1) = (ax.min(bx), ax.max(bx));
+        let (y0, y1) = (ay.min(by), ay.max(by));
+        let mut anchors = Vec::new();
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if let Some(anchor) = self.footprints.owner(index(x, y)) {
+                    if self.cells[anchor].kind != HUB && !anchors.contains(&anchor) {
+                        anchors.push(anchor);
+                    }
+                }
+            }
+        }
+        if anchors.is_empty() {
+            return -9;
+        }
+        let mut removed = 0i32;
+        for anchor in anchors {
+            if self.remove(anchor) > 0 {
+                removed += 1;
+            }
+        }
+        if removed == 0 {
+            -9
+        } else {
+            removed
+        }
+    }
+
+    pub fn rotate(&mut self, clicked: usize) -> i32 {
+        let Some(anchor) = self.footprints.owner(clicked) else {
+            return -1;
+        };
+        let cell = self.cells[anchor];
+        if cell.kind == EMPTY || cell.kind == HUB || cell.kind == STATION {
+            return -6;
+        }
+        let next_dir = (cell.dir + 1) % 4;
+        if is_belt(cell.kind) {
+            return self.build_transports(
+                self.layout_revision,
+                &[anchor as i32, i32::from(cell.kind), i32::from(next_dir)],
+            );
+        }
+        if let Err(err) = self.validate_footprint(anchor, cell.kind, next_dir, Some(anchor)) {
+            return err;
+        }
+        self.materialize();
+        self.cells[anchor].dir = next_dir;
+        self.rebuild();
+        1
+    }
+
+    pub fn configure(&mut self, clicked: usize, value: i32) -> i32 {
+        let Some(anchor) = self.footprints.owner(clicked) else {
+            return -1;
+        };
+        let kind = self.cells[anchor].kind;
+        let max_val = match kind {
+            DEPOT => (ITEMS - 1) as i32,
+            SPLITTER => 1,
+            k if PROCESSING[k as usize] || is_miner(k) => 2,
+            _ => return -6,
+        };
+        if !(0..=max_val).contains(&value) {
+            return -1;
+        }
+        self.cells[anchor].cfg = value as u8;
+        if kind == DEPOT {
+            self.view_revision = self.view_revision.wrapping_add(1);
+        }
+        1
     }
 
     fn transport_plan(&mut self, words: &[i32]) -> Result<Plan, (i32, i32)> {
@@ -108,28 +274,31 @@ impl World {
         self.materialize();
         let mut entries = vec![None; N];
         let mut replacements = Vec::new();
-        let mut cost = [0; ITEMS];
-        for &[tile, kind, dir] in words.as_chunks::<3>().0 {
-            if !(0..N as i32).contains(&tile)
-                || !(0..4).contains(&dir)
-                || !(0..=MAX_KIND as i32).contains(&kind)
-                || !is_belt(kind as u8)
+        let mut cost = [0u32; ITEMS];
+        for &[tile_i, kind_i, dir_i] in words.as_chunks::<3>().0 {
+            if !(0..N as i32).contains(&tile_i)
+                || !(0..4).contains(&dir_i)
+                || !(1..=MAX_KIND as i32).contains(&kind_i)
+                || !is_belt(kind_i as u8)
             {
-                return Err((-1, tile));
+                return Err((-1, tile_i));
             }
-            let (tile, kind, dir) = (tile as usize, kind as u8, dir as u8);
+            let (tile, kind, dir) = (tile_i as usize, kind_i as u8, dir_i as u8);
             if entries[tile].replace((kind, dir)).is_some() {
-                return Err((-1, tile as i32));
+                return Err((-1, tile_i));
+            }
+            if !self.unlocked(kind) {
+                return Err((-6, tile_i));
+            }
+            if !self.region_unlocked(tile) {
+                return Err((-6, tile_i));
+            }
+            if !matches!(terrain_at(tile), TERRAIN_FLAT | TERRAIN_BRIDGEHEAD) {
+                return Err((-3, tile_i));
             }
             let old = &self.cells[tile];
-            if !self.unlocked(kind) {
-                return Err((-6, tile as i32));
-            }
-            if !self.map_contains(tile) || !permitted(kind, tile, self.progression.regional_map) {
-                return Err((-3, tile as i32));
-            }
             if self.footprints.owner(tile).is_some() && !is_belt(old.kind) {
-                return Err((-2, tile as i32));
+                return Err((-2, tile_i));
             }
             if (kind, dir) == (old.kind, old.dir) {
                 continue;
@@ -142,32 +311,24 @@ impl World {
                 }
                 let old_flow = (old.dir + lane as u8) % 4;
                 let Some(target) = (0..belt_lanes(kind))
-                    .find(|&lane| belt_outputs(kind, dir, lane).contains(&Some(old_flow)))
+                    .find(|&l| belt_outputs(kind, dir, l).contains(&Some(old_flow)))
                 else {
-                    return Err((-20, tile as i32));
+                    return Err((-20, tile_i));
                 };
                 if cargo[target].item != 0 {
-                    return Err((-21, tile as i32));
+                    return Err((-21, tile_i));
                 }
                 let location = node(tile, target) as i32;
                 cargo[target] = Cargo {
                     from: location,
                     since: self.tick,
-                    ready: belt_deadline(
-                        self.tick,
-                        belt_interval(kind),
-                        if self.legacy_recipes {
-                            0
-                        } else {
-                            BELT_RATE[kind as usize]
-                        },
-                    ),
+                    ready: belt_deadline(self.tick, BELT_RATE[kind as usize]),
                     blocked: false,
                     ..old_cargo
                 };
             }
             if old.kind != kind {
-                for &(item, count) in self.build_materials(kind) {
+                for &(item, count) in materials(kind) {
                     cost[item as usize] += count;
                 }
             }
@@ -185,13 +346,11 @@ impl World {
             if !is_belt(old.kind) || old.kind == replacement.kind {
                 continue;
             }
-            // Preserve live links to the surrounding network on an upgrade.
-            // Connections between cells in the same plan are evaluated together.
             for flow in 0..4 {
                 let inbound = neighbor(tile, (flow + 2) % 4).is_some_and(|other| {
                     let inlet = &self.cells[other];
                     let (new_kind, new_dir) = entries[other].unwrap_or((inlet.kind, inlet.dir));
-                    has_output(inlet.kind, inlet.dir, flow) && has_output(new_kind, new_dir, flow)
+                    (has_output(inlet.kind, inlet.dir, flow) && has_output(new_kind, new_dir, flow))
                         || self.footprints.owner(other).is_some_and(|anchor| {
                             self.material_masks(other, anchor).1 & (1 << flow) != 0
                         })
@@ -232,11 +391,12 @@ impl World {
         }
         let plan = match self.transport_plan(words) {
             Ok(plan) => plan,
-            Err((error, _)) => return error,
+            Err((err, _)) => return err,
         };
-        let Some(payment) = self.construction_payment(plan.anchor, plan.cost) else {
+        let (payment, ok) = self.plan_construction_payment(plan.anchor, plan.cost);
+        if !ok {
             return -4;
-        };
+        }
         if plan.replacements.is_empty() {
             return 1;
         }
@@ -244,13 +404,13 @@ impl World {
             .replacements
             .iter()
             .filter(|part| {
-                let current = self.cells[part.tile].kind;
-                current != 0 && current != part.kind
+                let cur = self.cells[part.tile].kind;
+                cur != 0 && cur != part.kind
             })
             .map(|part| (part.tile, [0; ITEMS]))
             .collect::<Vec<_>>();
-        if let Err(error) = self.settle_removals(payment.backpack, removals) {
-            return error;
+        if let Err(err) = self.settle_removals(payment.backpack, removals) {
+            return err;
         }
         payment.withdraw(self);
         for part in plan.replacements {
@@ -261,8 +421,6 @@ impl World {
                 Cell {
                     kind: part.kind,
                     dir: part.dir,
-                    wire: old.wire,
-                    group: old.group,
                     cfg: if same_kind { old.cfg } else { 0 },
                     split_turn: same_kind && old.split_turn,
                     ..Cell::default()
@@ -270,8 +428,7 @@ impl World {
             );
             self.footprints.set_transport(part.tile, true);
             if !same_kind {
-                self.ground
-                    .record_device(part.tile, self.build_materials(part.kind), false);
+                self.ground.record_device(part.tile, materials(part.kind));
             }
             for (lane, cargo) in part.cargo.into_iter().enumerate() {
                 self.cargo[node(part.tile, lane)] = cargo;
@@ -345,12 +502,9 @@ pub extern "C" fn preview_transports(len: usize) -> usize {
             .and_then(|words| world.transport_plan(words));
         match result {
             Ok(plan) => {
+                let (_, complete) = world.plan_construction_payment(plan.anchor, plan.cost);
                 wire::TransportPreview {
-                    status: if world.construction_payment(plan.anchor, plan.cost).is_some() {
-                        1
-                    } else {
-                        -4
-                    },
+                    status: if complete { 1 } else { -4 },
                     tile: -1,
                     revision: world.layout_revision,
                 }

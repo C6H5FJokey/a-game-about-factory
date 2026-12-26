@@ -2,12 +2,10 @@ use crate::catalog::*;
 use crate::footprints::{covered, size};
 use crate::world::{Cell, World};
 
-const MAX_TILES: usize = 250;
-const MAX_BLUEPRINTS: usize = 512;
+const MAX_TILES: usize = 400;
+const MAX_BLUEPRINTS: usize = 256;
 const MAX_NAME_BYTES: usize = 192;
-const PART_WORDS: usize = 6;
-const STANDARD_ID: i32 = 0;
-const LAYOUT_VERSION: i32 = 1;
+const PART_WORDS: usize = 5;
 
 #[derive(Clone, Copy)]
 struct Part {
@@ -15,13 +13,12 @@ struct Part {
     y: i32,
     kind: u8,
     dir: u8,
-    wire: bool,
     config: i32,
 }
 
 impl Part {
     fn turned(mut self, turns: i32) -> Self {
-        for _ in 0..turns {
+        for _ in 0..turns.rem_euclid(4) {
             let (_, height) = size(self.kind, self.dir);
             (self.x, self.y) = (-self.y - (height as i32 - 1), self.x);
             self.dir = (self.dir + 1) % 4;
@@ -30,8 +27,8 @@ impl Part {
     }
 
     fn extent(self) -> (i32, i32) {
-        let (width, height) = size(self.kind, self.dir);
-        (self.x + width as i32, self.y + height as i32)
+        let (w, h) = size(self.kind, self.dir);
+        (self.x + w as i32, self.y + h as i32)
     }
 }
 
@@ -45,7 +42,6 @@ pub struct Blueprint {
 pub struct Library {
     entries: Vec<Blueprint>,
     next_id: i32,
-    legacy_imported: bool,
 }
 
 impl Default for Library {
@@ -53,20 +49,19 @@ impl Default for Library {
         Self {
             entries: Vec::new(),
             next_id: 1,
-            legacy_imported: false,
         }
     }
 }
 
-fn name(words: &[i32]) -> Option<String> {
+fn copyable(kind: u8) -> bool {
+    kind != EMPTY && !matches!(kind, HUB | STATION | FREIGHT_YARD) && !materials(kind).is_empty()
+}
+
+fn parse_name(words: &[i32]) -> Option<String> {
     if words.is_empty() || words.len() > MAX_NAME_BYTES {
         return None;
     }
-    let bytes = words
-        .iter()
-        .map(|&word| u8::try_from(word))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
+    let bytes: Vec<u8> = words.iter().map(|&w| u8::try_from(w)).collect::<Result<_, _>>().ok()?;
     let text = std::str::from_utf8(&bytes).ok()?.trim();
     if text.is_empty() || text.chars().any(char::is_control) {
         return None;
@@ -74,261 +69,116 @@ fn name(words: &[i32]) -> Option<String> {
     Some(text.to_owned())
 }
 
-fn copyable(kind: u8) -> bool {
-    kind == 0
-        || (!matches!(kind, STATION | SIMPLE_MINER | FREIGHT_YARD | CABLE)
-            && !materials(kind).is_empty())
+fn blueprint_kits(parts: &[Part]) -> u32 {
+    let machines = parts.iter().filter(|p| !is_belt(p.kind) && !is_power_node(p.kind)).count() as u32;
+    let infra = (parts.len() as u32).saturating_sub(machines);
+    (machines * 2 + infra.div_ceil(8)).max(1)
 }
 
-fn max_config(kind: u8) -> u8 {
-    match kind {
-        DEPOT => (ITEMS - 1) as u8,
-        SPLITTER => 1,
-        kind if PROCESSING[kind as usize] || recipe(kind).is_some() || miner_grade(kind) >= 2 => 2,
-        _ => 0,
+fn normalize_parts(parts: &mut [Part]) -> (i32, i32) {
+    let min_x = parts.iter().map(|p| p.x).min().unwrap_or(0);
+    let min_y = parts.iter().map(|p| p.y).min().unwrap_or(0);
+    let (mut w, mut h) = (0, 0);
+    for p in parts.iter_mut() {
+        p.x -= min_x;
+        p.y -= min_y;
+        let (ex, ey) = p.extent();
+        w = w.max(ex);
+        h = h.max(ey);
     }
+    (w, h)
 }
 
-fn read_parts(words: &[i32], legacy: bool) -> Option<Vec<Part>> {
-    if words.is_empty() || words.len() % PART_WORDS != 0 || words.len() / PART_WORDS > MAX_TILES {
-        return None;
-    }
-    let mut seen = [false; N];
-    let mut occupied = [false; N];
-    let mut parts = Vec::with_capacity(words.len() / PART_WORDS);
-    let (mut width, mut height) = (0, 0);
-    for p in words.chunks_exact(PART_WORDS) {
-        let kind = u8::try_from(p[2]).ok()?;
-        let kind = if legacy { layout_kind(kind) } else { kind };
-        if !(0..W as i32).contains(&p[0])
-            || !(0..H as i32).contains(&p[1])
-            || !copyable(kind)
-            || layout_kind(kind) != kind
-            || !(0..4).contains(&p[3])
-            || !(0..=1).contains(&p[4])
-            || p[5] < 0
-            || if PROCESSING[kind as usize] && p[5] > 3 {
-                !recipe_index(p[5] >> 2).is_some_and(|index| {
-                    RECIPES[index].modern && RECIPES[index].machines.contains(&kind)
-                }) || p[5] & 3 == 3
-            } else {
-                p[5] > i32::from(max_config(kind))
-            }
-            || (kind == 0 && p[4] == 0)
-        {
-            return None;
-        }
-        let tile = index(p[0] as usize, p[1] as usize);
-        if std::mem::replace(&mut seen[tile], true) {
-            return None;
-        }
-        let dir = p[3] as u8;
-        if kind != 0 {
-            for tile in covered(tile, kind, dir)? {
-                if std::mem::replace(&mut occupied[tile], true) {
-                    return None;
-                }
-            }
-        }
-        let part = Part {
-            x: p[0],
-            y: p[1],
-            kind,
-            dir,
-            wire: p[4] == 1,
-            config: p[5],
-        };
-        let (right, bottom) = part.extent();
-        width = width.max(right);
-        height = height.max(bottom);
-        parts.push(part);
-    }
-    (width * height <= MAX_TILES as i32).then_some(parts)
-}
-
-impl Blueprint {
-    fn standard(legacy: bool) -> Self {
-        if !legacy {
-            let key = RECIPES
-                .iter()
-                .find(|spec| {
-                    spec.modern && spec.recipe.output == KIT && spec.machines.contains(&SPLICER)
-                })
-                .map_or(0, |spec| spec.key);
-            return Self {
-                id: STANDARD_ID,
-                version: LAYOUT_VERSION,
-                name: "标准厂段".to_owned(),
-                parts: vec![
-                    Part {
-                        x: 0,
-                        y: 0,
-                        kind: SPLICER,
-                        dir: 0,
-                        wire: true,
-                        config: key << 2,
-                    },
-                    Part {
-                        x: 2,
-                        y: 0,
-                        kind: BELT,
-                        dir: 0,
-                        wire: false,
-                        config: 0,
-                    },
-                    Part {
-                        x: 3,
-                        y: 0,
-                        kind: DEPOT,
-                        dir: 0,
-                        wire: false,
-                        config: 0,
-                    },
-                ],
-            };
-        }
-        let mut parts = Vec::new();
-        let mut x = 0;
-        for kind in [INDUSTRIAL_MINER, BELT, SMELTER, KIT_PRESS, BELT, DEPOT] {
-            let (width, _) = size(kind, 0);
-            for offset in 0..width {
-                parts.push(Part {
-                    x: x + offset as i32,
-                    y: 0,
-                    kind: if offset == 0 { kind } else { 0 },
-                    dir: 0,
-                    wire: true,
-                    config: 0,
-                });
-            }
-            x += width as i32;
-        }
-        Self {
-            id: STANDARD_ID,
-            version: LAYOUT_VERSION,
-            name: "标准厂段".to_owned(),
-            parts,
-        }
-    }
-
-    fn pieces(&self) -> usize {
-        self.parts.iter().filter(|part| part.kind != 0).count()
-    }
-    fn kits(&self) -> u32 {
-        (self.pieces() as u32).div_ceil(2).max(2)
-    }
-
-    fn write(&self, out: &mut Vec<i32>) {
-        out.extend([
-            self.id,
-            self.version,
-            self.name.len() as i32,
-            self.parts.len() as i32,
-        ]);
-        out.extend(self.name.bytes().map(i32::from));
-        for part in &self.parts {
-            out.extend([
-                part.x,
-                part.y,
-                part.kind.into(),
-                part.dir.into(),
-                part.wire as i32,
-                part.config,
-            ]);
-        }
+fn preset_smelter_block() -> Blueprint {
+    let key = RECIPES
+        .iter()
+        .find(|r| r.recipe.output == IRON_PLATE)
+        .map_or(0, |r| r.key);
+    Blueprint {
+        id: 0,
+        version: 1,
+        name: "标准冶炼厂段".to_owned(),
+        parts: vec![
+            Part { x: 0, y: 0, kind: BELT, dir: 0, config: 0 },
+            Part { x: 1, y: 0, kind: SMELTER, dir: 0, config: key << 2 },
+            Part { x: 3, y: 0, kind: BELT, dir: 0, config: 0 },
+            Part { x: 0, y: 2, kind: BELT, dir: 0, config: 0 },
+            Part { x: 1, y: 2, kind: SMELTER, dir: 0, config: key << 2 },
+            Part { x: 3, y: 2, kind: BELT, dir: 0, config: 0 },
+            Part { x: 2, y: 4, kind: POLE, dir: 0, config: 0 },
+        ],
     }
 }
 
 impl Library {
-    fn append(&mut self, name: String, parts: Vec<Part>) -> i32 {
-        if self.entries.len() >= MAX_BLUEPRINTS || self.next_id == i32::MAX {
-            return -18;
-        }
-        let id = self.next_id;
-        self.next_id += 1;
-        self.entries.push(Blueprint {
-            id,
-            version: LAYOUT_VERSION,
-            name,
-            parts,
-        });
-        id
-    }
-
     pub fn rename(&mut self, id: i32, words: &[i32]) -> i32 {
-        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
-            return -16;
-        };
-        let Some(name) = name(words) else {
+        let Some(name) = parse_name(words) else {
             return -17;
         };
+        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) else {
+            return -16;
+        };
         entry.name = name;
+        entry.version += 1;
         1
     }
 
     pub fn delete(&mut self, id: i32) -> i32 {
-        let Some(index) = self.entries.iter().position(|entry| entry.id == id) else {
+        let Some(pos) = self.entries.iter().position(|e| e.id == id) else {
             return -16;
         };
-        self.entries.remove(index);
+        self.entries.remove(pos);
         1
     }
 
-    pub fn import_legacy(&mut self, words: &[i32]) -> i32 {
-        if self.legacy_imported {
-            return 1;
+    pub fn get(&self, id: i32, version: i32) -> Option<Blueprint> {
+        if id == 0 && version == 1 {
+            return Some(preset_smelter_block());
         }
-        let Some(parts) = read_parts(words, true) else {
-            return -17;
-        };
-        let id = self.append("旧版厂段".to_owned(), parts);
-        if id > 0 {
-            self.legacy_imported = true;
-        }
-        id
+        self.entries
+            .iter()
+            .find(|e| e.id == id && e.version == version)
+            .map(|e| Blueprint {
+                id: e.id,
+                version: e.version,
+                name: e.name.clone(),
+                parts: e.parts.clone(),
+            })
     }
 
-    pub fn write_view(&self, out: &mut Vec<i32>, legacy: bool) {
+    pub fn write_view(&self, out: &mut Vec<i32>) {
+        let preset = preset_smelter_block();
         wire::Library {
-            legacy_imported: self.legacy_imported.into(),
             entries: (self.entries.len() + 1) as i32,
         }
         .append(out);
-        for entry in std::iter::once(&Blueprint::standard(legacy)).chain(&self.entries) {
-            wire::BlueprintInfo {
-                width: entry
-                    .parts
-                    .iter()
-                    .map(|part| part.extent().0)
-                    .max()
-                    .unwrap_or(0),
-                height: entry
-                    .parts
-                    .iter()
-                    .map(|part| part.extent().1)
-                    .max()
-                    .unwrap_or(0),
-                devices: entry.pieces() as i32,
-                item: KIT.into(),
-                count: entry.kits() as i32,
-            }
-            .append(out);
+        for bp in std::iter::once(&preset).chain(self.entries.iter()) {
+            let mut parts = bp.parts.clone();
+            let (w, h) = normalize_parts(&mut parts);
+            let name_bytes = bp.name.as_bytes();
             wire::Blueprint {
-                id: entry.id,
-                version: entry.version,
-                name_bytes: entry.name.len() as i32,
-                parts: entry.parts.len() as i32,
+                id: bp.id,
+                version: bp.version,
+                name_bytes: name_bytes.len() as i32,
+                parts: parts.len() as i32,
             }
             .append(out);
-            out.extend(entry.name.bytes().map(i32::from));
-            for part in &entry.parts {
+            wire::BlueprintInfo {
+                width: w,
+                height: h,
+                devices: parts.len() as i32,
+                item: i32::from(KIT),
+                count: blueprint_kits(&parts) as i32,
+            }
+            .append(out);
+            out.extend(name_bytes.iter().map(|&b| i32::from(b)));
+            for p in parts {
                 wire::Part {
-                    x: part.x,
-                    y: part.y,
-                    kind: part.kind.into(),
-                    direction: part.dir.into(),
-                    wire: part.wire.into(),
-                    config: part.config,
+                    x: p.x,
+                    y: p.y,
+                    kind: i32::from(p.kind),
+                    direction: i32::from(p.dir),
+                    config: p.config,
                 }
                 .append(out);
             }
@@ -336,233 +186,200 @@ impl Library {
     }
 
     pub fn write_save(&self, out: &mut Vec<i32>) {
-        out.extend([
-            self.next_id,
-            self.legacy_imported as i32,
-            self.entries.len() as i32,
-        ]);
-        for entry in &self.entries {
-            entry.write(out);
+        out.extend([self.next_id, self.entries.len() as i32]);
+        for bp in &self.entries {
+            let nb = bp.name.as_bytes();
+            out.extend([bp.id, bp.version, nb.len() as i32, bp.parts.len() as i32]);
+            out.extend(nb.iter().map(|&b| i32::from(b)));
+            for p in &bp.parts {
+                out.extend([p.x, p.y, i32::from(p.kind), i32::from(p.dir), p.config]);
+            }
         }
     }
 
-    pub fn read_save(mut data: &[i32]) -> Option<Self> {
-        let [next_id, imported, count, rest @ ..] = data else {
+    pub fn read_save<'a>(data: &'a [i32]) -> Option<(Self, &'a [i32])> {
+        let [next_id, count, rest @ ..] = data else {
             return None;
         };
-        let (next_id, count) = (*next_id, usize::try_from(*count).ok()?);
-        if next_id < 1 || !matches!(imported, 0 | 1) || count > MAX_BLUEPRINTS {
+        let mut rest = rest;
+        let count = usize::try_from(*count).ok()?;
+        if *next_id < 1 || count > MAX_BLUEPRINTS {
             return None;
         }
-        data = rest;
         let mut entries = Vec::with_capacity(count);
-        let mut last_id = 0;
         for _ in 0..count {
-            let [id, version, name_words, part_count, rest @ ..] = data else {
+            let [id, version, name_len, part_len, tail @ ..] = rest else {
                 return None;
             };
-            if *id <= last_id || *id >= next_id || *version != LAYOUT_VERSION {
+            let name_len = usize::try_from(*name_len).ok()?;
+            let part_len = usize::try_from(*part_len).ok()?;
+            if *id <= 0 || *id >= *next_id || *version < 1 || part_len == 0 || part_len > MAX_TILES {
                 return None;
             }
-            let name_words = usize::try_from(*name_words).ok()?;
-            let part_count = usize::try_from(*part_count).ok()?;
-            if name_words > MAX_NAME_BYTES || part_count > MAX_TILES {
-                return None;
+            let (name_words, tail) = tail.split_at_checked(name_len)?;
+            let name = parse_name(name_words)?;
+            let (part_words, tail) = tail.split_at_checked(part_len * PART_WORDS)?;
+            let mut parts = Vec::with_capacity(part_len);
+            for chunk in part_words.chunks_exact(PART_WORDS) {
+                let kind = u8::try_from(chunk[2]).ok()?;
+                let dir = u8::try_from(chunk[3]).ok()?;
+                if !copyable(kind) || dir >= 4 {
+                    return None;
+                }
+                parts.push(Part {
+                    x: chunk[0],
+                    y: chunk[1],
+                    kind,
+                    dir,
+                    config: chunk[4],
+                });
             }
-            let name = name(rest.get(..name_words)?)?;
-            let end = name_words + PART_WORDS * part_count;
-            let parts = read_parts(rest.get(name_words..end)?, false)?;
             entries.push(Blueprint {
                 id: *id,
                 version: *version,
                 name,
                 parts,
             });
-            last_id = *id;
-            data = &rest[end..];
+            rest = tail;
         }
-        data.is_empty().then_some(Self {
-            entries,
-            next_id,
-            legacy_imported: *imported == 1,
-        })
+        Some((Self { entries, next_id: *next_id }, rest))
     }
 }
 
 impl World {
-    pub fn capture_blueprint(&mut self, a: usize, b: usize, words: &[i32]) -> i32 {
-        if !self.orbit.first_light {
+    pub fn capture_blueprint(&mut self, a: usize, b: usize, name_words: &[i32]) -> i32 {
+        if !self.blueprints_unlocked() {
             return -6;
         }
-        if a >= N || b >= N || !self.map_contains(a) || !self.map_contains(b) {
-            return -1;
+        if self.blueprints.entries.len() >= MAX_BLUEPRINTS {
+            return -18;
         }
-        let Some(name) = name(words) else {
+        if a >= N || b >= N {
+            return -17;
+        }
+        let Some(name) = parse_name(name_words) else {
             return -17;
         };
-        let (x0, x1) = ((a % W).min(b % W), (a % W).max(b % W));
-        let (y0, y1) = ((a / W).min(b / W), (a / W).max(b / W));
-        if (x1 - x0 + 1) * (y1 - y0 + 1) > MAX_TILES {
+        let (ax, ay) = (a % W, a / W);
+        let (bx, by) = (b % W, b / W);
+        let (x0, x1) = (ax.min(bx), ax.max(bx));
+        let (y0, y1) = (ay.min(by), ay.max(by));
+        let area = (x1 - x0 + 1) * (y1 - y0 + 1);
+        if area > MAX_TILES {
             return -17;
         }
         let mut parts = Vec::new();
         for y in y0..=y1 {
             for x in x0..=x1 {
                 let tile = index(x, y);
-                if let Some(anchor) = self.footprints.owner(tile) {
-                    let device = self.cells[anchor];
-                    let (width, height) = size(device.kind, device.dir);
-                    if copyable(device.kind)
-                        && (anchor % W < x0
-                            || anchor / W < y0
-                            || anchor % W + width - 1 > x1
-                            || anchor / W + height - 1 > y1)
-                    {
-                        return -17;
-                    }
-                }
                 let cell = self.cells[tile];
-                let kind = if copyable(cell.kind) {
-                    layout_kind(cell.kind)
-                } else {
-                    0
-                };
-                if kind == 0 && !cell.wire {
+                if !copyable(cell.kind) {
                     continue;
                 }
+                let (mw, mh) = size(cell.kind, cell.dir);
+                if x + mw - 1 > x1 || y + mh - 1 > y1 {
+                    continue;
+                }
+                let config = if PROCESSING[cell.kind as usize] && cell.selected_recipe > 0 {
+                    (RECIPES[cell.selected_recipe as usize - 1].key << 2) | i32::from(cell.cfg & 3)
+                } else {
+                    i32::from(cell.cfg)
+                };
                 parts.push(Part {
                     x: (x - x0) as i32,
                     y: (y - y0) as i32,
-                    kind,
+                    kind: cell.kind,
                     dir: cell.dir,
-                    wire: cell.wire,
-                    config: i32::from(cell.cfg.min(max_config(kind)))
-                        | if cell.selected_recipe == 0 {
-                            0
-                        } else {
-                            RECIPES[cell.selected_recipe as usize - 1].key << 2
-                        },
+                    config,
                 });
             }
         }
         if parts.is_empty() {
             return -17;
         }
-        self.blueprints.append(name, parts)
+        normalize_parts(&mut parts);
+        let id = self.blueprints.next_id;
+        self.blueprints.next_id += 1;
+        self.blueprints.entries.push(Blueprint {
+            id,
+            version: 1,
+            name,
+            parts,
+        });
+        id
     }
 
     pub fn deploy_blueprint(&mut self, anchor: usize, id: i32, version: i32, turns: i32) -> i32 {
-        if !self.orbit.first_light {
+        if !self.blueprints_unlocked() {
             return -6;
         }
         if anchor >= N || !(0..4).contains(&turns) {
             return -1;
         }
-        let standard;
-        let entry = if id == STANDARD_ID {
-            standard = Blueprint::standard(self.legacy_recipes);
-            &standard
-        } else {
-            let Some(entry) = self.blueprints.entries.iter().find(|entry| entry.id == id) else {
-                return -16;
-            };
-            entry
-        };
-        if version != entry.version {
+        let Some(bp) = self.blueprints.get(id, version) else {
             return -16;
-        }
-        let price = entry.kits();
-        let mut plan = Vec::with_capacity(entry.parts.len());
-        let mut occupied = [false; N];
-        for part in entry.parts.iter().map(|part| part.turned(turns)) {
-            let x = part.x + (anchor % W) as i32;
-            let y = part.y + (anchor / W) as i32;
-            if !(0..W as i32).contains(&x) || !(0..H as i32).contains(&y) {
+        };
+        let mut rotated: Vec<Part> = bp.parts.into_iter().map(|p| p.turned(turns)).collect();
+        normalize_parts(&mut rotated);
+        let (ax, ay) = ((anchor % W) as i32, (anchor / W) as i32);
+        let mut placements = Vec::with_capacity(rotated.len());
+        let mut occupied = vec![false; N];
+        for p in &rotated {
+            if !self.unlocked(p.kind) {
+                return -6;
+            }
+            let (tx, ty) = (ax + p.x, ay + p.y);
+            if tx < 0 || ty < 0 || tx >= W as i32 || ty >= H as i32 {
                 return -3;
             }
-            let tile = index(x as usize, y as usize);
-            if !self.map_contains(tile) {
-                return -3;
+            let tile = index(tx as usize, ty as usize);
+            if let Err(err) = self.validate_footprint(tile, p.kind, p.dir, None) {
+                return err;
             }
-            let kind = if matches!(part.kind, INDUSTRIAL_MINER | REINFORCED_MINER) {
-                match self.drill_at(tile, part.kind) {
-                    Ok(kind) => kind,
-                    Err(error) => return error,
-                }
-            } else {
-                part.kind
-            };
-            if kind != 0 {
-                if !self.unlocked(kind) {
-                    return -6;
-                }
-                if let Err(error) = self.validate_footprint(tile, kind, part.dir, None) {
-                    return error;
-                }
-                for covered_tile in covered(tile, kind, part.dir).unwrap() {
-                    if std::mem::replace(&mut occupied[covered_tile], true) {
-                        return -2;
-                    }
+            for t in covered(tile, p.kind, p.dir).unwrap() {
+                if std::mem::replace(&mut occupied[t], true) {
+                    return -2;
                 }
             }
-            let (config, chosen) = if PROCESSING[kind as usize] && part.config > 3 {
-                let Some(index) = recipe_index(part.config >> 2) else {
-                    return -16;
-                };
-                let spec = &RECIPES[index];
-                if self.legacy_recipes
-                    || !spec.machines.contains(&kind)
-                    || (self.stage as u8) < spec.unlock
-                {
-                    return -6;
-                }
-                (part.config as u8 & 3, (index + 1) as u16)
+            let mining_ore = if is_miner(p.kind) {
+                self.detect_miner_ore(tile, p.kind, p.dir).unwrap_or(0)
             } else {
-                (part.config as u8, 0)
+                0
             };
-            plan.push((tile, kind, part.dir, part.wire, config, chosen));
+            let (selected_recipe, cfg) = if PROCESSING[p.kind as usize] && p.config >= 4 {
+                let key = p.config >> 2;
+                let idx = recipe_index(key).filter(|&i| {
+                    RECIPES[i].machines.contains(&p.kind)
+                        && self.progression.phase >= RECIPES[i].unlock_phase
+                });
+                (idx.map_or(0, |i| (i + 1) as u16), (p.config & 3) as u8)
+            } else {
+                (0, p.config.clamp(0, 255) as u8)
+            };
+            placements.push((tile, p.kind, p.dir, mining_ore, selected_recipe, cfg));
         }
-        let members = plan
-            .iter()
-            .flat_map(|&(tile, kind, _, wire, ..)| {
-                [
-                    (kind != 0).then_some(tile),
-                    (wire && !self.cells[tile].wire)
-                        .then_some(crate::ground::cable_payment_site(tile)),
-                ]
-                .into_iter()
-                .flatten()
-            })
-            .collect::<Vec<_>>();
-        if members.is_empty() {
-            return -2;
-        }
-        let cost = [(KIT, price)];
-        if !self.spend_construction(anchor, &cost) {
+        let kits = blueprint_kits(&rotated);
+        if !self.spend_construction(anchor, &[(KIT, kits)]) {
             return -5;
         }
         self.materialize();
-        self.ground
-            .record_bundle(self.next_device_id, &cost, members);
-        self.next_device_id += 1;
-        for (tile, kind, dir, wire, cfg, selected_recipe) in plan {
-            let wire = self.cells[tile].wire || wire;
-            if kind != 0 {
-                self.install(
-                    tile,
-                    Cell {
-                        kind,
-                        dir,
-                        cfg,
-                        selected_recipe,
-                        wire,
-                        ..Cell::default()
-                    },
-                );
-            } else {
-                self.cells[tile].wire = wire;
-            }
+        let bundle_id = self.next_device_id;
+        let mut sites = Vec::with_capacity(placements.len());
+        for (tile, kind, dir, mining_ore, selected_recipe, cfg) in placements {
+            self.install(
+                tile,
+                Cell {
+                    kind,
+                    dir,
+                    mining_ore,
+                    selected_recipe,
+                    cfg,
+                    ..Cell::default()
+                },
+            );
+            sites.push(tile);
         }
+        self.ground.record_bundle(bundle_id, &[(KIT, kits)], sites);
         self.rebuild();
         1
     }

@@ -2,5 +2,6 @@ node_modules/
 dist/
 sim/target/
 public/sim.wasm
+public/review/
 src/generated-content.ts
 *.local

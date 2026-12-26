@@ -1,80 +1,59 @@
 import { content } from './generated-content';
 
-const reviewScenes = ['opening', 'miner', 'handcraft', 'assembly', 'first-light', 'three-cities'];
-const reviewParam = import.meta.env.DEV && import.meta.env.MODE === 'visual-review'
-  ? new URLSearchParams(location.search).get('review')
-  : null;
-export const reviewScene = reviewParam && reviewScenes.includes(reviewParam) ? reviewParam : null;
-const legacyBlueprintKey = reviewScene ? 'daybreak-review-blueprint' : 'daybreak-blueprint';
-const legacyCampaign = String(content.dataset) === 'campaign' && Number(content.version) === 1;
-const currentSaveKey = 'campaign:'+content.saveIdentity;
-const previousSaveKey = 'campaign:'+content.legacySaveIdentity;
+const DB = 'daybreak-factory-v2';
+const STORE = 'saves';
+const params = new URLSearchParams(location.search);
+export const reviewScene = params.get('review') ?? undefined;
+const SAVE_KEY = reviewScene ? `review:${reviewScene}` : `campaign:${content.saveIdentity}`;
 
-export function legacyBlueprint():number[] | undefined {
-  if (!reviewScene && !legacyCampaign) return undefined;
-  try {
-    const value:unknown=JSON.parse(localStorage.getItem(legacyBlueprintKey) ?? 'null');
-    if (Array.isArray(value) && value.length>0 && value.length<=250 && value.every(part=>
-      Array.isArray(part) && part.length===6 && part.every(word=>Number.isInteger(word) && word>=-2147483648 && word<=2147483647))) {
-      return value.flat();
-    }
-  } catch { /* A damaged optional layout does not prevent loading the campaign. */ }
-  return undefined;
-}
-
-export function clearLegacyBlueprint() {
-  // Reloading a review scene intentionally starts from its original sample.
-  if (!reviewScene) localStorage.removeItem(legacyBlueprintKey);
-}
-
-const database = new Promise<IDBDatabase>((resolve,reject) => {
-  const request = indexedDB.open(reviewScene ? 'daybreak-factory-review' : 'daybreak-factory',1);
-  request.onupgradeneeded = () => request.result.createObjectStore('campaign');
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error);
-});
-
-export async function resumeSave():Promise<unknown> {
-  if (reviewScene === 'opening') return undefined;
-  if (reviewScene) {
-    const response = await fetch(`/docs/visual-review.local/${reviewScene}.dawn`);
-    if (!response.ok) throw new Error('未找到视觉评审场景，请通过 npm run review:visual 启动。');
-    return response.arrayBuffer();
-  }
-  const db = await database;
-  return new Promise((resolve,reject) => {
-    const records = db.transaction('campaign').objectStore('campaign');
-    const request = records.get(currentSaveKey);
-    request.onsuccess = () => {
-      if (request.result !== undefined) { resolve(request.result); return; }
-      const previous = records.get(previousSaveKey);
-      previous.onsuccess = () => {
-        if (previous.result !== undefined || !legacyCampaign) { resolve(previous.result); return; }
-        const legacy = records.get('current');
-        legacy.onsuccess = () => resolve(legacy.result);
-        legacy.onerror = () => reject(legacy.error);
-      };
-      previous.onerror = () => reject(previous.error);
-    };
+function open(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB, 1);
+    request.onupgradeneeded = () => { request.result.createObjectStore(STORE); };
+    request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
 }
 
-export async function persistSave(buffer:ArrayBuffer) {
-  const db = await database;
-  return new Promise<void>((resolve,reject) => {
-    const transaction = db.transaction('campaign','readwrite');
-    transaction.objectStore('campaign').put(buffer,currentSaveKey);
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = transaction.onabort = () => reject(transaction.error);
+export async function resumeSave(): Promise<ArrayBuffer | undefined> {
+  if (reviewScene) {
+    const file = new URL(`${import.meta.env.BASE_URL}review/${reviewScene}.dawn`, document.baseURI);
+    try {
+      const response = await fetch(file);
+      if (response.ok) return await response.arrayBuffer();
+    } catch { /* fall through to clean new game if review fixture absent */ }
+    return undefined;
+  }
+  try {
+    const db = await open();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const req = tx.objectStore(STORE).get(SAVE_KEY);
+      req.onsuccess = () => resolve(req.result instanceof ArrayBuffer ? req.result : undefined);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+export async function persistSave(buffer: ArrayBuffer): Promise<void> {
+  if (reviewScene) return;
+  const db = await open();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(buffer, SAVE_KEY);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
   });
 }
 
-export function downloadSave(buffer:ArrayBuffer) {
-  const url = URL.createObjectURL(new Blob([buffer],{type:'application/octet-stream'}));
+export function downloadSave(buffer: ArrayBuffer) {
+  const blob = new Blob([buffer], { type: 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'daybreak-factory.dawn';
+  link.download = `daybreak2-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.dawn`;
   link.click();
-  setTimeout(() => URL.revokeObjectURL(url),3000);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

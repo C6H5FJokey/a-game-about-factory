@@ -1,75 +1,64 @@
-# 《把白昼送回去》软件架构
+# 《把白昼送回去》2.0 软件架构
 
-以 `dev` 的 `95e6d48` 为提交基线，按 2026-11-20 工作区核对。游戏功能与玩法约束见《游戏规格》，本篇记录运行边界、数据流、日常改动入口和扩展成本。[游戏规格](game-spec.md)
+## 1. 总体结构
 
-## 总体结构
-
-游戏采用**单一权威模拟、命令写入、快照读取**。Rust 的 `World` 持有地图格、设备、库存、运输段、电网、阶段、轨道和蓝图库。模拟运行在一个 Worker 里。浏览器主线程保留镜头、面板、选中项和施工草稿，用模拟快照驱动显示。设备以地图格为主要存储单位，跨格占地另有索引。物流、电力、生产等规则按职责组织，由 `World` 调度。[世界状态](../sim/src/world.rs) · [主线程入口](../src/main.ts) · [Worker](../src/worker.ts)
+2.0 延续经过验证的高性能 **「Rust / WebAssembly 单一权威模拟 + Web Worker + 视野裁剪零拷贝快照 + WebGL 2 实例化渲染」** 底座，同时彻底解耦前端代码并清除 1.x 历史双轨兼容债务。
 
 ```mermaid
 flowchart LR
-    Input["键鼠 / 触屏"] --> UI["主线程交互与施工草稿"]
-    UI -->|"命令 / 预览请求"| Worker["Web Worker"]
+    Input["键鼠 / 触控 / 快捷键"] --> Store["前端状态机 (src/app/store.ts)"]
+    Store --> Ctrl["控制器与 Worker 桥接"]
+    Ctrl -->|"批量命令 / 预览请求"| Worker["Web Worker"]
     Worker -->|"Wasm 调用"| Sim["Rust World · 30 Hz 固定步"]
-    Sim -->|"快照 / 命令结果"| Worker
-    Worker -->|"可转移 ArrayBuffer"| View["主线程快照读层"]
-    View --> Panel["HTML 面板与库存格"]
-    View --> Render["WebGL 地图与货物插值"]
-    Worker -->|"存档字节经主线程"| Save["IndexedDB / 导出文件"]
-    Save -->|"启动或导入时读取"| Worker
-    Data["JSON 数据集与注册表"] --> Build["构建校验与生成"]
-    Build --> Sim
-    Build --> UI
+    Sim -->|"布局缓存 + 视野动态帧"| Worker
+    Worker -->|"可转移 ArrayBuffer"| View["快照读层 (world-view.ts)"]
+    View --> HUD["极夜玻璃浮岛 HUD (src/ui/*)"]
+    View --> GL["4 通道 WebGL 2 渲染管线 (src/render/*)"]
+    Worker -->|"V20 存档字节"| Save["IndexedDB / .dawn 文件"]
+    Data["data/*.json + protocol.json"] --> Gen["scripts/content.mjs"]
+    Gen --> Sim
+    Gen --> HUD
 ```
 
-## 数据流与归属
+## 2. 模块职责边界
 
-1. **启动与步进**。前端读取存档，再由 Worker 加载 Wasm，核对内容签名和步频。Worker 累积经过的时间，分配整数个模拟步，调用 `World::step`。模拟先推进班线与输送，并按电网供电结果推进生产和轨道任务。主线程的绘制频率由浏览器调度，货物位置从快照中的起止位置与模拟步数插值。[启动和步进](../src/worker.ts) · [模拟顺序](../sim/src/world.rs) · [绘制入口](../src/main.ts)
-2. **操作与交易**。前端把操作编码为 `Op` 和参数，Rust 分派到领域规则后返回结果。以铺带为例，前端按端口与占用规划路径，Rust 提供正式预览。提交时 Rust 再核对布局版本、端口、在途货物和实时库存，然后一次结算施工。这条边界同样保护库存转移，端点身份用于识别设备拆除后同格重建的情况。[命令定义](../src/model.ts) · [Wasm 命令入口](../sim/src/lib.rs) · [铺带校验与结算](../sim/src/construction.rs) · [库存转移](../sim/src/inventory.rs)
-3. **模拟到显示**。Rust 按布局版本发布矿脉、设备占地、端口和电网分组。主线程缓存布局及空间索引，并订阅镜头覆盖的格子和面板正在查看的设备。动态帧包含订阅范围内的货物、地面物品和设备明细，也包含电网汇总、任务状态、玩家库存和施工所需的仓库物料。Worker 把 Wasm 输出复制到可转移的 `ArrayBuffer`。主线程解析段目录，并把用完的动态帧缓冲交回。库存格按物品堆叠上限显示，存取由模拟校验。[视野快照写出](../sim/src/snapshot_view.rs) · [布局缓存与动态帧](../src/world-view.ts) · [Worker 发布与回收](../src/worker.ts)
-4. **计算与渲染分工**。同类型普通带在只有一个入边的连续位置合并为运输段。段内维护可推进时间和货物队列，段之间按端点能力交接。全地图继续模拟，WebGL 只提交镜头范围内的地图实例和货物。设备详情读取同一快照，货物动画沿用模拟给出的轨迹和交接数据。[运输段](../sim/src/belts.rs) · [端点交接](../sim/src/transport.rs) · [视野裁剪与实例化绘制](../src/renderer.ts)
+### 2.1 Rust 权威模拟层（`sim/src/`）
+| 模块 | 职责 |
+| --- | --- |
+| `world.rs` | `World` 核心状态、30 Hz 步进调度、地形与矿脉查询、设备生产推进 |
+| `power.rs` | 配电杆/变电站覆盖半径与自动拉线图、供电区连通计算、太阳能光带出力、蓄电池充放电与优先级配电 |
+| `belts.rs` & `transport.rs` | 连续输送带段优化队列、4 级带速、分流/轮转合流/双轨交叉、枢纽自动收料、入机动画轨迹 |
+| `recipes.rs` | 可选配方校验、速度模块分层周期与功耗修正、手工制作会话 |
+| `progression.rs` | 四阶段里程碑交付（含枢纽传送带直连自动累计）、能力上限与区域开放 |
+| `orbit.rs` & `regions.rs` | 真实轨道昼夜周期、光带位置、三城照明与三轮终局验收、跨谷索道班线 |
+| `footprints.rs` & `construction.rs` | 多格占地与旋转端口、就近储物仓扣料规划、带货覆建与校验 |
+| `inventory.rs` & `ground.rs` | 按格计容的背包/仓库/站场/机器槽位、速度模块存取、拆机实付返还与地面物品堆 |
+| `blueprints.rs` | 蓝图框选、旋转、套件部署与蓝图库持久化 |
+| `snapshot_view.rs` & `lib.rs` | 视野裁剪快照、布局缓存（含地形与高压线连接表）、V20 存档编解码与 Wasm C ABI 导出 |
 
-## 模块边界与改动入口
+### 2.2 前端模块化分层（`src/`）
+| 目录 / 文件 | 职责 |
+| --- | --- |
+| `src/main.ts` | 极简应用入口（装配状态机、控制器、渲染器、手势与 UI 组件） |
+| `src/app/` | `store.ts`（统一 UI 状态机与四端断点）、`controller.ts`（Worker 通信、存档、快捷键、施工草稿编排） |
+| `src/input/` | `map-gestures.ts`（指针/触控拖铺、平移、捏合缩放、旋转）、`action-hold.ts`（长按采集/制作） |
+| `src/render/` | `camera.ts`、`shaders.ts`、`renderer.ts`（地表与日照光带、流动传送带、动效多格建筑、悬链线与全息虚影） |
+| `src/ui/` | `hud.ts`（遥测条、任务胶囊、移动底栏）、`build-dock.ts`（桌面 Dock、移动建造抽屉、蓝图）、`inspector.ts`（图形化检查器与独立配方选择器）、`inventory.ts`（独立背包与一键存取）、`orbit-panel.ts`（轨道昼夜面板）、`dialogs.ts` |
+| `src/styles/` | `tokens.css`（设计令牌）、`layout.css`（四端响应式骨架）、`components.css`（组件与动效样式） |
 
-| 改动范围 | 代码归属 | 关系 |
-| --- | --- | --- |
-| 面板、操作流程、键鼠与触屏 | [main.ts](../src/main.ts) · [inventory-interaction.ts](../src/inventory-interaction.ts) · [inventory-drag.ts](../src/inventory-drag.ts) · [input.ts](../src/input.ts) | `main.ts` 装配 UI 和 Worker。库存交互模块管理选中、双击、取消、分页与转移回执。 |
-| 地图绘制、端口与路径 | [renderer.ts](../src/renderer.ts) · [icons.ts](../src/icons.ts) · [machine-layout.ts](../src/machine-layout.ts) · [belt-route.ts](../src/belt-route.ts) · [footprints.rs](../sim/src/footprints.rs) | 地图和货物用 WebGL 图元，界面图标用代码生成的 SVG。TypeScript 负责寻路与施工预览，Rust 校验占地、朝向和端口。 |
-| 通信协议 | [protocol.json](../data/protocol.json) · [worker.ts](../src/worker.ts) · [world-view.ts](../src/world-view.ts) · [snapshot_view.rs](../sim/src/snapshot_view.rs) | 命令编号、地图尺寸、视野帧段目录和变长记录的字段来自同一份声明。Rust 按命名字段写入，TS 用生成的偏移读取快照、设备目录、蓝图库与施工预览。 |
-| 物流与运输 | [belts.rs](../sim/src/belts.rs) · [transport.rs](../sim/src/transport.rs) · [transport_save.rs](../sim/src/transport_save.rs) · [regions.rs](../sim/src/regions.rs) | 管运输段、普通带优先级、专用装置、库存端点、货箱和运输持久化。 |
-| 加工、电力、库存、建造 | [world.rs](../sim/src/world.rs) · [recipes.rs](../sim/src/recipes.rs) · [inventory.rs](../sim/src/inventory.rs) · [construction.rs](../sim/src/construction.rs) · [ground.rs](../sim/src/ground.rs) | `World::step` 分配供电和推进工序。容量、取放、支付和退款由 Rust 校验。 |
-| 进度、地图限制、轨道、蓝图 | [campaign.rs](../sim/src/campaign.rs) · [progression.rs](../sim/src/progression.rs) · [development.json](../data/development.json) · [regions.rs](../sim/src/regions.rs) · [blueprints.rs](../sim/src/blueprints.rs) | 首档交付从配置生成两端定义。模拟原子结算材料和档位，前端任务读取同一完成状态。 |
-| 内容、本地化与部署 | [content.config.json](../data/content.config.json) · [registry.json](../data/registry.json) · [content.mjs](../scripts/content.mjs) · [i18n.ts](../src/i18n.ts) · [pages.yml](../.github/workflows/pages.yml) | 同一套配置生成 Rust 常量和前端目录。GitHub Actions 构建并校验静态包后部署。 |
+## 3. 协议与存档边界（V20）
 
-## 内容、协议与存档的兼容边界
+* **协议单一真相源**：`data/protocol.json` 统一声明命令码、世界尺寸、快照头长度、视野段目录与全部变长记录字段，由 `scripts/content.mjs` 生成 Rust 结构体与 TypeScript 偏移常量。
+* **存档格式 V20**：记录完整 2.0 世界状态（地形无关的动态实体、15 种物品库存、配电节点与设备状态、配方与模块、跨谷索道、四阶段交付进度、轨道状态、地面堆、蓝图库及内容兼容签名）。遇到 1.x（V4–V14）旧档时返回 `-25` 并提示玩家开新局，彻底告别双轨历史代码。
 
-- **内容配置**。构建时读取物品、机器、配方、发展阶段与语言资源，校验稳定 ID、引用与数值，再生成两端目录。运行时常见的数值查询使用索引表。首档交付的前置、材料和奖励由配置指定。注册表范围、开场教学和新设备行为由代码约定。内容签名用于核对网页与 Wasm 是否为同一套构建。[内容生成](../scripts/content.mjs) · [内容交接](data-driven-handoff.md)
-- **存档**。IndexedDB 按数据集身份保存本局，文件导入也走同一套 Rust 校验。存档使用独立的格式版本与内容标记；其中内容身份由稳定注册及相关工艺、占地等兼容字段决定，与运行时内容签名分开。Rust 先解析并验证候选世界，成功后才替换当前 `World`。当前格式为 V14，兼容 V4 至 V13 的旧档规则。生产来源使用现有的 32 位存档字段，占地归属和电网分组随读档重建。[浏览器存储](../src/storage.ts) · [存档读写与迁移](../sim/src/lib.rs)
-- **运行快照**。视野帧和布局随网页与 Wasm 一起发布。布局消息先于使用它的帧，成功读档或新开局时 Worker 重新发送布局。暂停时改变镜头和面板订阅也会刷新动态帧。整图快照用于测试和同工况对照。存档保存可继续模拟的库存、拓扑与在途货物。[运输投影与存档](../sim/src/transport_save.rs)
+## 4. 验证与回归入口
 
-## 技术债与处理时机
-
-下表列出在当前代码中能定位的问题，处理顺序按下一次改动会触及的边界给出。性能项目需要用测量决定投入。
-
-当前版本的实测、可维护性指标和复测命令见[工程质量基线](quality-baseline.md)。
-
-| 技术债 | 证据与影响 | 建议处理时机与验收 |
-| --- | --- | --- |
-| **前端入口集中承担交互状态** | `main.ts` 仍负责抽屉、地图选中、施工草稿、Worker 路由与存档。库存交互已有独立模块，仓库供料规则由 Rust 统一计算。[页面编排](../src/main.ts) · [库存交互](../src/inventory-interaction.ts) · [供料预览](../src/construction-supply.ts) | 修改施工流程时检查草稿、确认、取消与命令回执涉及的文件，复测桌面和触屏。 |
-| **输送段与电网仍分别全量重建** | 纯输送施工只写改动格的占地、重算运输段，保留电网及设备供电状态。拆接电缆全量更新电网连通性，电力与生产按已登记设备逐步扫描。[拓扑与设备调度](../sim/src/world.rs) · [运输段调度](../sim/src/belts.rs) | 以命令计时确定分区重建的优先级，验证拆接、堵塞恢复和货物守恒。现有电缆批改在桌面评审中约 2–3 ms。[施工对照](quality-baseline.md#p2-施工重建对照) |
-| **教学规则与内容注册仍使用固定标识** | 物品和机种的注册范围受到构建校验及运行时常量约束。前端任务说明仍与 Rust 教学阶段绑定。首档交付已有共用数据，速度模块来源待定。[注册与校验](../scripts/content.mjs) · [阶段规则](../sim/src/campaign.rs) · [模块待办](progression-handoff.md#模块待办) | 扩展普通任务前，以现有首档数据回归为参照，验证指标、扣料和读档同步。 |
-
-## 验证入口
-
-- `cargo test --manifest-path sim/Cargo.toml` 验证存取与运输等 Rust 规则。
-- `npm run build` 生成目录、编译 Wasm、检查 TypeScript 并构建静态包。随后 `npm run test:sim` 验证完整主线、守恒、旧档和真实 Wasm 接口，`npm run test:bundle` 检查发布包的内容签名与存档往返。
-- `npm run test:content` 以多套配置验证存档隔离、调价返还、逐物品堆叠、多格占地与实际端口交接。
-- 日常回归使用桌面浏览器和模拟触屏。Android 真机只在架构大改且需要重建性能基线时复测。[真机基线与复测](quality-baseline.md#android-真机基线)
-- `npm run review:visual` 提供本地浏览器评审场景。大地图的性能指标仍应按规格目标单独验收。[构建与部署说明](../README.md#构建与部署) · [桌面和触屏评审](game-spec.md#可交互视觉稿)
-
-## 同类项目与参考来源
-
-设计讨论中明确提到《幸福工厂》的太空电梯，作为阶段交付的玩法参考。Coffee Stain 的官方公告说明，玩家通过太空电梯提交项目零件，推进 Project Assembly 的阶段。仓库文档和提交历史缺少物流算法采用外部实现的记录。下面两项是本次补做的工程对照。[Coffee Stain 的 1.0 发布前公告](https://store.steampowered.com/oldnews/?appgroupname=Satisfactory&appids=526870&enddate=1725174000&feed=steam_community_announcements)
-
-- **Factorio** 将连续传送带合并为运输线，记录货物之间的相对间距。畅通时主要更新两端的空隙，堵塞时压缩最后一个非零间距。后续版本把互不交互的运输线分组并行计算，按确定顺序汇总设备唤醒。本项目也把连续带合成运输段，段内以 `VecDeque` 保存货物的离散位置和就绪步数，到期时遍历队列推进。模拟和端点交接在同一个 Worker 内完成。[Factorio 传送带优化](https://www.factorio.com/blog/post/fff-176) · [Factorio 并行调度](https://www.factorio.com/blog/post/fff-364) · [本项目运输段](../sim/src/belts.rs)
-- **Mindustry 7.0 Build 146** 的 `ConveyorBuild` 在每块传送带上用并行数组保存物品及其坐标。空带休眠，有货时按相邻货物的间距推进，抵达末端后由下游的 `acceptItem` 决定是否接收。本项目在运输段内部推进货物，在段的端点检查下一段或设备是否有余量。两者都把接收条件落在下游端点，维护货物状态的粒度分别是带格和运输段。[Mindustry Conveyor.java](https://github.com/Anuken/Mindustry/blob/v146/core/src/mindustry/world/blocks/distribution/Conveyor.java#L228-L275) · [本项目端点交接](../sim/src/transport.rs)
+```sh
+cargo test --manifest-path sim/Cargo.toml
+npm run build
+npm run test:protocol
+npm run test:content
+npm run test:sim
+npm run test:bundle
+npm run review:visual
+```

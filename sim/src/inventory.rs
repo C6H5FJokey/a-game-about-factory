@@ -1,12 +1,10 @@
-use crate::campaign::Stage;
 use crate::catalog::*;
-use crate::progression::accepts_module;
 use crate::world::{Cell, World};
 
 pub const STOCK_TILE: i32 = -1;
 
 pub fn occupied_slots(count: u32, stack: u32) -> u32 {
-    count.div_ceil(stack)
+    count.div_ceil(stack.max(1))
 }
 
 pub fn used_slots(stock: &[u32; ITEMS], stacks: &[u32; ITEMS]) -> u32 {
@@ -21,6 +19,7 @@ pub fn item_room(count: u32, stack: u32, used: u32, slots: u32) -> u32 {
     if used > slots {
         return 0;
     }
+    let stack = stack.max(1);
     let tail = (stack - count % stack) % stack;
     tail + (slots - used) * stack
 }
@@ -42,8 +41,10 @@ impl Cell {
     pub fn set_material(&mut self, item: u8, count: u32, stack: u32) {
         let stored = &mut self.inv[item as usize];
         if matches!(self.kind, DEPOT | FREIGHT_YARD) {
-            self.used_storage_slots -= occupied_slots(*stored, stack);
-            self.used_storage_slots += occupied_slots(count, stack);
+            self.used_storage_slots = self
+                .used_storage_slots
+                .saturating_sub(occupied_slots(*stored, stack))
+                .saturating_add(occupied_slots(count, stack));
         }
         *stored = count;
     }
@@ -53,18 +54,26 @@ impl World {
     pub fn input_room(&self, tile: usize, item: u8) -> Option<u32> {
         let cell = &self.cells[tile];
         let stack = self.progression.stack_limit(item);
+        if cell.kind == HUB {
+            let need = self.hub_needs(item);
+            return (need > 0).then_some(need);
+        }
         if cell.kind == DEPOT {
             return Some(cell.storage_room(item, stack));
+        }
+        if cell.kind == FREIGHT_YARD {
+            if let Some((_, true)) = bridgehead_role(tile) {
+                // Freight yards accept ALL items including SPEED_MODULE!
+                return Some(cell.storage_room(item, stack));
+            }
+            return None;
         }
         if item == SPEED_MODULE {
             return None;
         }
-        if cell.kind == FREIGHT_YARD && SENDERS.contains(&tile) {
-            return Some(cell.storage_room(item, stack));
-        }
         let allowed = matches!(
             (cell.kind, item),
-            (STATION, CORE | MIRROR | FUEL) | (GENERATOR, FUEL)
+            (STATION, CORE | MIRROR | COAL) | (GENERATOR, COAL)
         ) || self
             .recipe_at(tile)
             .is_some_and(|r| r.input.iter().any(|&(id, n)| id == item && n > 0));
@@ -78,19 +87,21 @@ impl World {
     }
 
     fn manual_input(&self, tile: usize) -> bool {
-        !STATIONS[1..].contains(&tile)
+        // Outer stations can be fed by logistics or manual if unlocked; allow manual everywhere except receiver yards
+        if self.cells[tile].kind == FREIGHT_YARD {
+            return matches!(bridgehead_role(tile), Some((_, true)));
+        }
+        true
     }
 
     fn manual_input_take(&self, tile: usize) -> bool {
-        self.cells[tile].kind != FREIGHT_YARD && self.manual_input(tile)
+        !matches!(self.cells[tile].kind, HUB)
     }
 
     pub fn transfer(&mut self, source: i32, destination: i32, item: i32, words: &[i32]) -> i32 {
         let (quantity, source_id, destination_id, role) = match words {
-            &[amount, source, destination] => (amount, source, destination, 2),
-            &[amount, source, destination, role @ (1 | 2 | 3)] => {
-                (amount, source, destination, role)
-            }
+            &[amount, src, dst] => (amount, src, dst, 2),
+            &[amount, src, dst, role @ (1 | 2 | 3)] => (amount, src, dst, role),
             _ => return -1,
         };
         if quantity <= 0
@@ -117,69 +128,93 @@ impl World {
         let item = item as u8;
         let slot = item as usize;
         let requested = quantity as u32;
-        if cell.kind == DEPOT {
-            if !input && role != 1 || role == 3 || !self.manual_input(tile) {
-                return -13;
+
+        // Hub manual deposit
+        if cell.kind == HUB {
+            if !input {
+                return -12;
             }
-            let stack = self.progression.stack_limit(item);
-            let (available, room) = if input {
-                (self.stock[slot], cell.storage_room(item, stack))
-            } else {
-                (cell.inv[slot], self.stock_room(item))
-            };
-            if available == 0 {
-                return -9;
-            }
-            if room == 0 {
-                return if input { -14 } else { -24 };
-            }
-            let moved = requested.min(available).min(room);
-            let depot = &mut self.cells[tile];
-            if input {
-                self.stock[slot] -= moved;
-                depot.set_material(item, cell.inv[slot] + moved, stack);
-            } else {
-                self.stock[slot] += moved;
-                depot.set_material(item, cell.inv[slot] - moved, stack);
-            }
-            return moved as i32;
+            return self.submit_hub(item.into(), requested as i32);
         }
-        if role == 3 || item == SPEED_MODULE {
-            if role != 3 || item != SPEED_MODULE || !accepts_module(cell.kind) {
+
+        // Module slot (role 3)
+        if role == 3 {
+            let max_mods = u32::from(MODULE_SLOTS[cell.kind as usize]);
+            if item != SPEED_MODULE || max_mods == 0 {
                 return -13;
             }
             if input {
-                if cell.inv[slot] != 0 {
-                    return -14;
+                let current = cell.inv[slot];
+                if current >= max_mods {
+                    return -32;
                 }
-                if self.stock[slot] == 0 {
+                let avail = self.stock[slot];
+                if avail == 0 {
                     return -9;
                 }
-                self.stock[slot] -= 1;
-                self.cells[tile].inv[slot] = 1;
+                let moved = requested.min(max_mods - current).min(avail);
+                self.stock[slot] -= moved;
+                self.cells[tile].inv[slot] += moved;
+                return moved as i32;
             } else {
-                if cell.inv[slot] == 0 {
+                let current = cell.inv[slot];
+                if current == 0 {
                     return -9;
                 }
-                if self.stock_room(item) == 0 {
+                let room = self.stock_room(item);
+                if room == 0 {
                     return -24;
                 }
-                self.cells[tile].inv[slot] = 0;
-                self.stock[slot] += 1;
+                let moved = requested.min(current).min(room);
+                self.cells[tile].inv[slot] -= moved;
+                self.stock[slot] += moved;
+                return moved as i32;
             }
-            return 1;
         }
+
+        // General storage (Depot or Freight Yard)
+        if matches!(cell.kind, DEPOT | FREIGHT_YARD) {
+            let stack = self.progression.stack_limit(item);
+            if input {
+                if !self.manual_input(tile) {
+                    return -12;
+                }
+                let available = self.stock[slot];
+                if available == 0 {
+                    return -9;
+                }
+                let room = cell.storage_room(item, stack);
+                if room == 0 {
+                    return -14;
+                }
+                let moved = requested.min(available).min(room);
+                self.stock[slot] -= moved;
+                self.cells[tile].set_material(item, cell.inv[slot] + moved, stack);
+                return moved as i32;
+            } else {
+                let available = cell.inv[slot];
+                if available == 0 {
+                    return -9;
+                }
+                let room = self.stock_room(item);
+                if room == 0 {
+                    return -24;
+                }
+                let moved = requested.min(available).min(room);
+                self.stock[slot] += moved;
+                self.cells[tile].set_material(item, cell.inv[slot] - moved, stack);
+                return moved as i32;
+            }
+        }
+
+        // Dedicated input / output slots on machines
         if input {
             let Some(room) = self.input_room(tile, item) else {
                 return -13;
             };
-            if !self.manual_input(tile) {
-                return -12;
-            }
             if room == 0 {
                 return -14;
             }
-            let first_feed = self.stage == Stage::Feed && cell.kind == BENCH;
             let moved = requested.min(room).min(self.stock[slot]);
             if moved == 0 {
                 return -9;
@@ -190,9 +225,6 @@ impl World {
                 cell.inv[slot] + moved,
                 self.progression.stack_limit(item),
             );
-            if first_feed {
-                self.stage = Stage::Working;
-            }
             moved as i32
         } else {
             if role == 1 {
@@ -220,29 +252,112 @@ impl World {
                 return -9;
             }
             self.cells[tile].inv[slot] -= moved;
-            if item == IRON_INGOT {
-                let cell = &mut self.cells[tile];
-                cell.belt_iron = cell.belt_iron.min(cell.inv[slot]);
-            }
             self.stock[slot] += moved;
-            if role == 2 && self.stage == Stage::Collect && cell.kind == SIMPLE_MINER {
-                self.stage = if self.stock[PLATE as usize] > 0 {
-                    Stage::Bench
-                } else {
-                    Stage::Handwork
-                };
-            }
             moved as i32
         }
     }
 
-    // Slot records share capacity calculations with the automatic transport.
+    /// One-click fill all matching inputs / fuel from backpack into a device.
+    pub fn quick_fill(&mut self, tile: usize, identity: i32) -> i32 {
+        let Some(anchor) = self.footprints.owner(tile) else {
+            return -15;
+        };
+        let cell = self.cells[anchor];
+        if identity <= 0 || identity != cell.identity {
+            return -15;
+        }
+        if cell.kind == HUB {
+            return self.submit_hub(0, 0);
+        }
+        let mut total = 0u32;
+        let items_to_fill: Vec<u8> = match cell.kind {
+            GENERATOR => vec![COAL],
+            STATION => vec![MIRROR, COAL, CORE],
+            _ => {
+                if let Some(r) = self.recipe_at(anchor) {
+                    r.input
+                        .iter()
+                        .filter(|&&(id, n)| id > 0 && n > 0)
+                        .map(|&(id, _)| id)
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
+        };
+        for item in items_to_fill {
+            if let Some(room) = self.input_room(anchor, item) {
+                let take = room.min(self.stock[item as usize]);
+                if take > 0 {
+                    self.stock[item as usize] -= take;
+                    let cur = self.cells[anchor].inv[item as usize];
+                    let stack = self.progression.stack_limit(item);
+                    self.cells[anchor].set_material(item, cur + take, stack);
+                    total += take;
+                }
+            }
+        }
+        if total == 0 {
+            -9
+        } else {
+            total as i32
+        }
+    }
+
+    /// One-click take all output (or storage) items from a device into backpack.
+    pub fn quick_take(&mut self, tile: usize, identity: i32) -> i32 {
+        let Some(anchor) = self.footprints.owner(tile) else {
+            return -15;
+        };
+        let cell = self.cells[anchor];
+        if identity <= 0 || identity != cell.identity {
+            return -15;
+        }
+        let mut total = 0u32;
+        if matches!(cell.kind, DEPOT | FREIGHT_YARD) {
+            for item in 1..ITEMS as u8 {
+                let avail = self.cells[anchor].inv[item as usize];
+                if avail == 0 {
+                    continue;
+                }
+                let room = self.stock_room(item);
+                let take = avail.min(room);
+                if take > 0 {
+                    self.stock[item as usize] += take;
+                    let stack = self.progression.stack_limit(item);
+                    self.cells[anchor].set_material(item, avail - take, stack);
+                    total += take;
+                }
+            }
+        } else if let Some(r) = self.recipe_at(anchor) {
+            let item = r.output;
+            let avail = self.cells[anchor].inv[item as usize];
+            if avail > 0 {
+                let room = self.stock_room(item);
+                if room == 0 {
+                    return -24;
+                }
+                let take = avail.min(room);
+                self.cells[anchor].inv[item as usize] -= take;
+                self.stock[item as usize] += take;
+                total = take;
+            }
+        } else {
+            return -9;
+        }
+        if total == 0 {
+            -9
+        } else {
+            total as i32
+        }
+    }
+
     pub fn append_slots(&self, tile: usize, out: &mut Vec<i32>) -> i32 {
         let cell = self.cells[tile];
         let recipe = self.recipe_at(tile);
         let header = out.len();
-        for item in 1..MATERIAL_ITEMS as u8 {
-            if item == SPEED_MODULE && cell.kind != DEPOT {
+        for item in 1..ITEMS as u8 {
+            if item == SPEED_MODULE && !matches!(cell.kind, DEPOT | FREIGHT_YARD) {
                 continue;
             }
             let count = cell.inv[item as usize];
@@ -250,28 +365,34 @@ impl World {
                 continue;
             }
             let stack = self.progression.stack_limit(item) as i32;
-            if let Some(room) = self.input_room(tile, item) {
+            if matches!(cell.kind, DEPOT | FREIGHT_YARD) {
+                let is_receiver = cell.kind == FREIGHT_YARD
+                    && matches!(bridgehead_role(tile), Some((_, false)));
                 wire::Slot {
                     item: item.into(),
-                    role: 1,
+                    role: if is_receiver { 2 } else { 1 },
                     count: count as i32,
                     stack,
-                    permissions: self.manual_input(tile) as i32
-                        | ((self.manual_input_take(tile) as i32) << 1)
-                        | ((i32::from(room > 0)) << 2),
+                    permissions: (i32::from(!is_receiver))
+                        | (1 << 1)
+                        | (i32::from(cell.storage_room(item, stack as u32) > 0) << 2),
                 }
                 .append(out);
+                continue;
             }
-            if cell.kind == FREIGHT_YARD && RECEIVERS.contains(&tile) {
-                wire::Slot {
-                    item: item.into(),
-                    role: 2,
-                    count: count as i32,
-                    stack,
-                    permissions: 0,
+            if let Some(room) = self.input_room(tile, item) {
+                if cell.kind != HUB {
+                    wire::Slot {
+                        item: item.into(),
+                        role: 1,
+                        count: count as i32,
+                        stack,
+                        permissions: 1 | (1 << 1) | (i32::from(room > 0) << 2),
+                    }
+                    .append(out);
                 }
-                .append(out);
-            } else if recipe.as_ref().is_some_and(|r| r.output == item) {
+            }
+            if recipe.as_ref().is_some_and(|r| r.output == item) {
                 wire::Slot {
                     item: item.into(),
                     role: 2,
@@ -282,45 +403,18 @@ impl World {
                 .append(out);
             }
         }
-        if accepts_module(cell.kind) {
+        let max_mods = MODULE_SLOTS[cell.kind as usize];
+        if max_mods > 0 {
+            let count = cell.inv[SPEED_MODULE as usize];
             wire::Slot {
                 item: SPEED_MODULE.into(),
                 role: 3,
-                count: cell.inv[SPEED_MODULE as usize] as i32,
-                stack: self.progression.stack_limit(SPEED_MODULE) as i32,
-                permissions: 3 | (i32::from(cell.inv[SPEED_MODULE as usize] == 0) << 2),
+                count: count as i32,
+                stack: i32::from(max_mods),
+                permissions: 3 | (i32::from(count < u32::from(max_mods)) << 2),
             }
             .append(out);
         }
         ((out.len() - header) / wire::Slot::WORDS) as i32
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn miner_pauses_until_its_output_stack_has_room() {
-        let mut world = World::new();
-        world.stock[IRON as usize] = 10;
-        assert_eq!(world.place(FIRST_ORE, SIMPLE_MINER.into(), 0), 1);
-        let stack = world.progression.stack_limit(IRON);
-        world.cells[FIRST_ORE].inv[IRON as usize] = stack;
-        for _ in 0..MINER_TICKS {
-            world.step();
-        }
-        assert_eq!(world.cells[FIRST_ORE].status, 4);
-        assert_eq!(world.cells[FIRST_ORE].progress, 0);
-        let id = world.cells[FIRST_ORE].identity;
-        assert_eq!(
-            world.transfer(FIRST_ORE as i32, STOCK_TILE, IRON.into(), &[1, id, 0, 2]),
-            1
-        );
-        for _ in 0..MINER_TICKS {
-            world.step();
-        }
-        assert_eq!(world.cells[FIRST_ORE].inv[IRON as usize], stack);
-        assert_eq!(world.stage as u8, Stage::Collect as u8);
     }
 }

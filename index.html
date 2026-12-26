@@ -3,125 +3,151 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#101b24" />
+    <meta name="theme-color" content="#070b14" />
     <meta name="description" content="在永夜里建一座工厂，把白昼送回去。" />
-    <title>把白昼送回去</title>
+    <title>把白昼送回去 · Daybreak 2.0</title>
   </head>
   <body>
-    <div id="app" class="shell" aria-busy="true">
-      <header class="masthead">
-        <div class="brand"><span class="sunmark" aria-hidden="true"></span><h1>把白昼送回去</h1></div>
-        <div id="balances" class="balances" aria-label="持有物资" data-i18n-label="ui.stock" data-container data-tile="-1" data-identity="0"></div>
-        <button class="button quiet archive" type="button" data-action="archive" data-i18n="ui.archive">档案</button>
+    <div id="app" class="shell" data-viewport="desktop" aria-busy="true">
+      <!-- 100% Full-Viewport Interactive Factory World -->
+      <section id="map" class="map" aria-label="工厂地图">
+        <canvas id="world" aria-label="可编辑工厂地图"></canvas>
+        <div id="map-labels" class="map-labels" aria-hidden="true"></div>
+        <div id="ground-markers" class="ground-markers" aria-label="地面物品"></div>
+        <span id="map-harvest" class="map-harvest" aria-hidden="true" hidden><span class="harvest-fill"></span></span>
+        <span id="ore-gain" class="ore-gain" aria-live="polite" hidden></span>
+      </section>
+
+      <!-- Top Floating HUD Layer -->
+      <header class="hud-top">
+        <div class="hud-top-left">
+          <div id="objective-host" class="objective-host"></div>
+        </div>
+        <div class="hud-top-center">
+          <div id="telemetry-bar" class="glass-pill telemetry-bar" aria-label="遥测与轨道状态"></div>
+        </div>
+        <div class="hud-top-right">
+          <div id="utility-bar" class="glass-pill utility-bar" aria-label="快捷工具"></div>
+        </div>
       </header>
 
-      <main class="workbench" aria-label="工厂控制台">
-        <section id="map" class="map" aria-label="工厂地图">
-          <canvas id="world" aria-label="可编辑工厂地图"></canvas>
-          <div id="map-labels" class="map-labels" aria-hidden="true"></div>
-          <div id="ground-markers" class="ground-markers" aria-label="地面物品" data-i18n-label="ui.groundItems"></div>
-          <div id="ground-drop-hint" class="ground-drop-hint" hidden>
-            <span id="ground-drop-context"></span>
-            <button class="button" type="button" data-action="cancel-drop" data-i18n="ui.cancelDrop">取消丢弃</button>
-          </div>
-          <span id="map-harvest" class="map-harvest" aria-hidden="true" hidden><span class="harvest-fill"></span></span>
-          <span id="ore-gain" class="ore-gain" aria-live="polite" hidden></span>
-          <div id="notice" class="notice" role="status" hidden></div>
-          <div class="map-controls" aria-label="镜头控制">
-            <button class="button square" type="button" data-action="home" aria-label="回到工厂">◎</button>
-            <button class="button square" type="button" data-action="zoom-out" aria-label="缩小地图">−</button>
-            <button class="button square" type="button" data-action="zoom-in" aria-label="放大地图">+</button>
-          </div>
-          <div id="draft" class="draft" aria-label="施工草稿" hidden></div>
-          <div id="loading" class="loading" role="status"><span class="sunmark" aria-hidden="true"></span><p>正在接入曙港矿区…</p></div>
-        </section>
+      <!-- Toast Notification -->
+      <div id="notice" class="notice" role="status" hidden></div>
 
-        <nav class="drawer-rail drawer-rail--reference" aria-label="任务与手册" data-i18n-label="ui.referenceDrawer">
-          <button type="button" class="mode drawer-link" data-mode="task" data-nav-icon="task" aria-controls="reference-surface" aria-pressed="false"><span data-i18n="ui.tasks">任务</span></button>
-          <button type="button" class="mode drawer-link" data-mode="guide" data-nav-icon="guide" aria-controls="reference-surface" aria-pressed="false"><span data-i18n="ui.guide">手册</span></button>
-        </nav>
-        <nav class="drawer-rail" aria-label="工厂操作与建造" data-i18n-label="ui.factoryDrawer">
-          <button type="button" class="mode drawer-link" data-mode="view" data-nav-icon="operate" aria-controls="panel-surface" aria-pressed="false"><span data-i18n="ui.operations">操作</span></button>
-          <button type="button" class="mode drawer-link" data-mode="build" data-nav-icon="build" aria-controls="panel-surface" aria-pressed="false"><span data-i18n="ui.build">建造</span></button>
-        </nav>
+      <!-- Drop Item Hint -->
+      <div id="ground-drop-hint" class="draft-pill draft-pill--drop" hidden>
+        <span id="ground-drop-context"></span>
+        <button class="btn btn--ghost" type="button" data-action="cancel-drop" data-i18n="ui.cancelDrop">取消丢弃</button>
+      </div>
 
-        <aside id="reference-panel" class="panel panel--reference" data-expanded="false" aria-label="任务与手册" data-i18n-label="ui.referenceDrawer">
-          <div class="panel-surface" id="reference-surface" inert>
-            <div class="panel-heading">
-              <div><span class="panel-tag" id="reference-tag"></span><h2 id="reference-title">任务</h2></div>
+      <!-- Mutually-Exclusive Context Sheet (Desktop Right Card / Tablet Right Card / Mobile Bottom Sheet / Landscape Compact Side) -->
+      <aside id="side-sheet" class="side-sheet" data-open="false" data-snap="half" aria-label="详情面板">
+        <div class="sheet-surface" id="sheet-surface" inert>
+          <button type="button" class="sheet-handle" data-action="toggle-sheet-snap" aria-label="切换抽屉高度"><span></span></button>
+          <div class="sheet-head">
+            <div class="sheet-title-wrap">
+              <span class="sheet-tag" id="sheet-tag"></span>
+              <h2 id="sheet-title"></h2>
             </div>
-            <div class="panel-body" id="reference-body"></div>
+            <div class="sheet-head-actions" id="sheet-tools"></div>
+            <button type="button" class="icon-btn icon-btn--close" data-action="close-sheet" aria-label="关闭"></button>
           </div>
-        </aside>
-
-        <aside id="panel" class="panel" data-expanded="false" aria-label="工厂操作与建造" data-i18n-label="ui.factoryDrawer">
-          <div class="panel-surface" id="panel-surface" inert>
-            <div class="panel-heading">
-              <div><span class="panel-tag" id="panel-tag"></span><h2 id="panel-title">操作</h2></div>
-              <div id="panel-tools"></div>
-            </div>
-            <nav id="panel-tabs" class="panel-tabs" aria-label="建造栏目" hidden></nav>
-            <div class="panel-body" id="panel-body"></div>
-          </div>
-        </aside>
-      </main>
-
-      <footer class="console">
-        <nav class="modes" aria-label="轨道入口">
-          <button type="button" class="mode" data-mode="orbit" aria-controls="panel-surface" aria-pressed="false"><span aria-hidden="true">◔</span><span data-i18n="ui.orbit">轨道</span></button>
-        </nav>
-        <nav class="drawer-dock" aria-label="工厂页面" data-i18n-label="ui.factoryPages">
-          <button type="button" class="mode drawer-link" data-mode="task" data-nav-icon="task" aria-controls="reference-surface" aria-pressed="false"><span data-i18n="ui.tasks">任务</span></button>
-          <button type="button" class="mode drawer-link" data-mode="guide" data-nav-icon="guide" aria-controls="reference-surface" aria-pressed="false"><span data-i18n="ui.guide">手册</span></button>
-          <button type="button" class="mode drawer-link" data-mode="view" data-nav-icon="operate" aria-controls="panel-surface" aria-pressed="false"><span data-i18n="ui.operations">操作</span></button>
-          <button type="button" class="mode drawer-link" data-mode="build" data-nav-icon="build" aria-controls="panel-surface" aria-pressed="false"><span data-i18n="ui.build">建造</span></button>
-        </nav>
-        <div class="run-state" aria-label="模拟时间">
-          <span id="clock">00:00</span>
-          <button class="button quiet speed" type="button" data-action="speed" aria-label="切换模拟速度">1×</button>
+          <div class="sheet-tabs" id="sheet-tabs" hidden></div>
+          <div class="sheet-body" id="sheet-body"></div>
         </div>
-      </footer>
-    </div>
-    <div id="quick-info" class="quick-info" hidden></div>
-    <div id="item-drag" class="item-drag" aria-hidden="true" hidden></div>
+      </aside>
 
+      <!-- Active Tool / Construction Confirmation Capsule -->
+      <div id="draft-bar" class="draft-pill" aria-label="施工确认" hidden></div>
+
+      <!-- Desktop & Tablet Bottom Floating Build Dock -->
+      <nav id="build-dock" class="build-dock" aria-label="快捷建造栏"></nav>
+
+      <!-- Mobile Portrait Thumb Navigation Bar -->
+      <nav id="mobile-nav" class="mobile-nav" aria-label="底部导航"></nav>
+
+      <!-- Floating Camera Controls -->
+      <div class="map-controls" aria-label="镜头控制">
+        <button class="icon-btn glass-btn" type="button" data-action="home" aria-label="回到中央枢纽" title="回到中央枢纽 (H)"></button>
+        <button class="icon-btn glass-btn" type="button" data-action="zoom-in" aria-label="放大地图" title="放大">+</button>
+        <button class="icon-btn glass-btn" type="button" data-action="zoom-out" aria-label="缩小地图" title="缩小">−</button>
+      </div>
+
+      <!-- Loading Overlay -->
+      <div id="loading" class="loading" role="status">
+        <div class="sunmark-loader" aria-hidden="true"></div>
+        <h1 data-i18n="app.title">把白昼送回去</h1>
+        <p id="loading-text" data-i18n="app.loading">正在同步曙港极夜星图…</p>
+      </div>
+    </div>
+
+    <!-- Hover / Tap Quick Tooltip -->
+    <div id="quick-info" class="quick-info" hidden></div>
+
+    <!-- Archive & Settings Dialog -->
     <dialog id="archive-dialog" class="dialog" aria-labelledby="archive-title">
-      <div class="dialog-head"><h2 id="archive-title" data-i18n="ui.archiveTitle">矿站档案</h2><button class="button quiet" type="button" data-action="close-dialog" data-i18n="ui.close">关闭</button></div>
-      <p data-i18n="ui.archiveCompatibility">支持导入 V4 至 V13 存档。</p>
-      <label class="language-setting"><span data-i18n="ui.language">语言</span><select id="language-select"></select></label>
-      <p id="save-status" role="status" data-i18n="ui.saveStatus">本局进度会自动保存到此浏览器。</p>
-      <div class="dialog-actions"><button class="button" type="button" data-action="save">立即保存</button><button class="button" type="button" data-action="export">导出存档</button><button class="button" type="button" data-action="import">导入存档</button></div>
+      <div class="dialog-head">
+        <h2 id="archive-title" data-i18n="ui.archiveTitle">星站档案与设置</h2>
+        <button class="btn btn--ghost" type="button" data-action="close-dialog" data-i18n="ui.close">关闭</button>
+      </div>
+      <p class="dialog-sub" data-i18n="ui.archiveCompatibility">当前使用 Daybreak 2.0 存档格式（V20）。</p>
+      <label class="setting-row">
+        <span data-i18n="ui.language">语言</span>
+        <select id="language-select"></select>
+      </label>
+      <p id="save-status" class="save-status" role="status" data-i18n="ui.saveStatus">本局进度会自动保存到当前浏览器。</p>
+      <div class="dialog-actions">
+        <button class="btn" type="button" data-action="save" data-i18n="ui.saveNow">立即保存</button>
+        <button class="btn" type="button" data-action="export" data-i18n="ui.exportSave">导出存档</button>
+        <button class="btn" type="button" data-action="import" data-i18n="ui.importSave">导入存档</button>
+      </div>
       <input id="save-file" type="file" accept=".dawn,application/octet-stream" hidden />
-      <div class="dialog-actions"><button class="button" type="button" data-action="pause">暂停模拟</button><button class="button danger" type="button" data-action="reset-confirm" data-i18n="ui.newGame">新游戏</button></div>
-      <p id="reset-warning" hidden><span data-i18n="ui.resetWarning">开始新游戏会替换当前本地进度。</span><button class="button danger" type="button" data-action="reset" data-i18n="ui.resetGame">确认重新开始</button></p>
+      <div class="dialog-actions dialog-actions--danger">
+        <button class="btn btn--danger" type="button" data-action="reset-confirm" data-i18n="ui.newGame">新游戏</button>
+      </div>
+      <div id="reset-warning" class="reset-warning" hidden>
+        <p data-i18n="ui.resetWarning">开始新游戏将清空当前本地进度。</p>
+        <button class="btn btn--danger-solid" type="button" data-action="reset" data-i18n="ui.resetGame">确认重开</button>
+      </div>
     </dialog>
+
+    <!-- Blueprint Dialog -->
     <dialog id="blueprint-dialog" class="dialog" aria-labelledby="blueprint-dialog-title">
       <form id="blueprint-form">
-        <h2 id="blueprint-dialog-title">保存蓝图</h2>
-        <label id="blueprint-label">蓝图名称 <input id="blueprint-name" type="text" maxlength="64" /></label>
-        <p id="blueprint-delete-text" hidden></p>
+        <div class="dialog-head">
+          <h2 id="blueprint-dialog-title">保存蓝图</h2>
+          <button type="button" class="btn btn--ghost" data-action="dismiss-blueprint">取消</button>
+        </div>
+        <label id="blueprint-label" class="field-label">
+          <span>蓝图名称</span>
+          <input id="blueprint-name" type="text" maxlength="64" autocomplete="off" />
+        </label>
+        <p id="blueprint-delete-text" class="dialog-sub" hidden></p>
         <p id="blueprint-error" class="dialog-error" role="alert" hidden></p>
-        <div class="dialog-actions"><button type="button" class="button" data-action="dismiss-blueprint">取消</button><button type="submit" class="button primary" id="blueprint-submit">保存</button></div>
-      </form>
-    </dialog>
-    <dialog id="transfer-dialog" class="dialog" aria-labelledby="transfer-title">
-      <form id="transfer-form">
-        <h2 id="transfer-title">指定转移数量</h2>
-        <label>件数 <input id="transfer-quantity" type="number" min="1" step="1" required inputmode="numeric" /></label>
-        <div class="dialog-actions"><button type="button" class="button" data-action="dismiss-quantity">取消</button><button type="submit" class="button primary">应用</button></div>
-      </form>
-    </dialog>
-    <dialog id="drop-dialog" class="dialog" aria-labelledby="drop-title">
-      <form id="drop-form">
-        <h2 id="drop-title" data-i18n="ui.dropTitle">丢弃物品</h2>
-        <p id="drop-material"></p>
-        <label><span data-i18n="ui.dropQuantity">件数</span> <input id="drop-quantity" type="number" min="1" step="1" required inputmode="numeric" /></label>
         <div class="dialog-actions">
-          <button type="button" class="button" data-action="close-drop-dialog" data-i18n="ui.cancelDrop">取消丢弃</button>
-          <button type="submit" class="button primary" data-i18n="ui.chooseDropSite">选择落点</button>
+          <button type="submit" class="btn btn--primary" id="blueprint-submit">保存</button>
         </div>
       </form>
     </dialog>
+
+    <!-- Drop Item Dialog -->
+    <dialog id="drop-dialog" class="dialog" aria-labelledby="drop-title">
+      <form id="drop-form">
+        <div class="dialog-head">
+          <h2 id="drop-title" data-i18n="ui.dropTitle">丢弃物品</h2>
+          <button type="button" class="btn btn--ghost" data-action="close-drop-dialog" data-i18n="ui.cancelDrop">取消</button>
+        </div>
+        <p id="drop-material" class="dialog-sub"></p>
+        <label class="field-label">
+          <span data-i18n="ui.dropQuantity">数量</span>
+          <input id="drop-quantity" type="number" min="1" step="1" required inputmode="numeric" />
+        </label>
+        <div class="dialog-actions">
+          <button type="submit" class="btn btn--primary" data-i18n="ui.chooseDropSite">点地图丢下</button>
+        </div>
+      </form>
+    </dialog>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
