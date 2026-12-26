@@ -1,7 +1,3 @@
-import './styles/tokens.css';
-import './styles/layout.css';
-import './styles/components.css';
-
 import { content, MaterialRecord, TransportPreviewRecord as PreviewRecord } from './generated-content';
 import {
   CityField, Field, H, HEADER, HZ, Kind, Meta, Op, SPEED_MODULE, STRIDE, Terrain, W,
@@ -399,7 +395,18 @@ function activeBlueprint(): Blueprint | undefined {
   return s ? state.blueprints.find(b => b.id === s.id && b.version === s.version) : undefined;
 }
 
-function buildTransportCommand(cells: PreviewCell[]): { cmd?: Command; materials: Material[]; conflict: boolean; label?: string } {
+function estimateTransportMaterials(cells: PreviewCell[]): Material[] {
+  const counts = new Map<number, number>();
+  for (const part of cells) {
+    if (part.tile < 0 || cell(data, part.tile, Field.Kind) === part.kind) continue;
+    for (const m of design(part.kind)?.materials ?? []) {
+      counts.set(m.item, (counts.get(m.item) ?? 0) + m.count);
+    }
+  }
+  return [...counts.entries()].sort((a, b) => a[0] - b[0]).map(([item, count]) => ({ item, count }));
+}
+
+function buildTransportCommand(cells: PreviewCell[]): { cmd?: Command; materials: Material[]; conflict: boolean; pending?: boolean; label?: string } {
   const words = cells.flatMap(c => [c.tile, c.kind, c.dir]);
   if (!words.length) return { materials: [], conflict: false };
   const rev = layoutRevision(data);
@@ -416,7 +423,8 @@ function buildTransportCommand(cells: PreviewCell[]): { cmd?: Command; materials
   }
   const check = transportPreview?.result;
   if (!check || check[PreviewRecord.revision] !== rev) {
-    return { materials: [], conflict: false, label: '校验路线中…' };
+    // Keep optimistic local materials & steady label during the ~1ms worker round-trip so draftBar never flickers!
+    return { materials: estimateTransportMaterials(cells), conflict: false, pending: true };
   }
   const status = check[PreviewRecord.status];
   const badTile = check[PreviewRecord.tile];
@@ -565,7 +573,7 @@ function computeDraft(): { cmd?: Command; canConfirm: boolean } {
       if (res.label) d.label = res.label;
       if (res.conflict) d.conflict = true;
       const afford = d.materials.every(m => constructionAvailable(data, m.item) >= m.count);
-      return { cmd: res.cmd, canConfirm: Boolean(res.cmd) && !d.conflict && afford };
+      return { cmd: res.cmd, canConfirm: (Boolean(res.cmd) || Boolean(res.pending)) && !d.conflict && afford };
     }
     return { canConfirm: false };
   }
@@ -578,7 +586,7 @@ function computeDraft(): { cmd?: Command; canConfirm: boolean } {
       d.conflict = res.conflict;
       d.label = res.label || '点按放置 · R 旋转';
       const afford = d.materials.every(m => constructionAvailable(data, m.item) >= m.count);
-      return { cmd: res.cmd, canConfirm: Boolean(res.cmd) && !d.conflict && afford };
+      return { cmd: res.cmd, canConfirm: (Boolean(res.cmd) || Boolean(res.pending)) && !d.conflict && afford };
     }
     d.label = '点按地图放置';
     return { canConfirm: false };
@@ -626,13 +634,13 @@ function confirmDraft(keepTool = true) {
     openBlueprintDialog('capture');
     return;
   }
-  if (!canConfirm) {
-    if (transportPreview && !transportPreview.result && plainBelt(state.tool)) {
+  if (!canConfirm) return;
+  if (!cmd) {
+    if (transportPreview && !transportPreview.result && typeof state.tool === 'number' && isTransport(state.tool)) {
       confirmTransport = transportPreview.request;
     }
     return;
   }
-  if (!cmd) return;
   confirmTransport = 0;
   submit(cmd, () => {
     if (keepTool && typeof state.tool === 'number' && !plainBelt(state.tool)) {

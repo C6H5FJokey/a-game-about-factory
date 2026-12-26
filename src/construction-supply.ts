@@ -31,7 +31,6 @@ export class ConstructionSupply {
     const key = `${anchor}:${materials.map(m => `${m.item}=${m.count}/${held(data, m.item)}/${totals.get(m.item) ?? 0}`).join(',')}`;
     if (key !== this.key) {
       this.key = key;
-      this.sources = [];
       const words = materials.flatMap(({ item, count }) => [item, count]);
       this.send({ type: 'construction-payment', request: ++this.request, anchor, words });
     }
